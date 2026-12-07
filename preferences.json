@@ -1,0 +1,80 @@
+[
+  {
+    "type": "separator",
+    "label": "Grouping"
+  },
+  {
+    "type": "dropdown",
+    "label": "Grouping mode",
+    "property": "extensions.zen-ai-tabs.mode",
+    "defaultValue": "folders",
+    "placeholder": false,
+    "options": [
+      {
+        "label": "Native Zen Folders (Recommended — pins grouped tabs into Zen Folders)",
+        "value": "folders"
+      },
+      {
+        "label": "Unpinned Tab Groups (experimental — keeps tabs unpinned with collapse/sync fixes)",
+        "value": "groups"
+      }
+    ]
+  },
+  {
+    "type": "checkbox",
+    "label": "Collapse newly created folders or groups",
+    "property": "extensions.zen-ai-tabs.collapse-new",
+    "defaultValue": false
+  },
+  {
+    "type": "separator",
+    "label": "AI Provider"
+  },
+  {
+    "type": "dropdown",
+    "label": "AI provider",
+    "property": "extensions.zen-ai-tabs.provider",
+    "defaultValue": "gemini",
+    "placeholder": false,
+    "options": [
+      { "label": "Google Gemini", "value": "gemini" },
+      { "label": "Anthropic Claude", "value": "claude" },
+      { "label": "OpenAI", "value": "openai" },
+      { "label": "Local On-Device (Firefox ML)", "value": "local" }
+    ]
+  },
+  {
+    "type": "string",
+    "label": "Model override (leave blank for provider default)",
+    "property": "extensions.zen-ai-tabs.model",
+    "defaultValue": "",
+    "placeholder": "Provider default"
+  },
+  {
+    "type": "checkbox",
+    "label": "Use Claude OAuth token (Pro/Max) instead of API key",
+    "property": "extensions.zen-ai-tabs.claude-oauth",
+    "defaultValue": false
+  },
+  {
+    "type": "string",
+    "label": "Gemini API key (stored in Zen prefs locally)",
+    "property": "extensions.zen-ai-tabs.key.gemini",
+    "defaultValue": "",
+    "placeholder": "AIza..."
+  },
+  {
+    "type": "string",
+    "label": "Claude API key or OAuth token / credentials JSON",
+    "property": "extensions.zen-ai-tabs.key.claude",
+    "defaultValue": "",
+    "placeholder": "sk-ant-... or credentials JSON"
+  },
+  {
+    "type": "string",
+    "label": "OpenAI API key (stored in Zen prefs locally)",
+    "property": "extensions.zen-ai-tabs.key.openai",
+    "defaultValue": "",
+    "placeholder": "sk-..."
+  }
+]

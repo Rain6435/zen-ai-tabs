@@ -13,15 +13,25 @@ export function cleanDomain(url) {
   }
 }
 
+export function extractDomainBase(domain) {
+  const parts = String(domain || '').toLowerCase().split('.').filter(Boolean);
+  if (!parts.length) return '';
+  if (parts.length === 1) return parts[0];
+  if (parts.length >= 3 && parts[parts.length - 2].length <= 3 && parts[parts.length - 1].length === 2) {
+    return parts[parts.length - 3];
+  }
+  return parts[parts.length - 2];
+}
+
 export function cleanTitle(title, domain) {
   let t = (title || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  // Drop trailing " - Site Name" affixes when the affix is the site itself.
-  const base = domain.split('.')[0].toLowerCase();
+  // Drop trailing " - Site Name" affixes when the affix matches the site's domain base.
+  const base = extractDomainBase(domain);
   for (let i = 0; i < 2; i++) {
     const m = t.match(AFFIX);
     if (!m) break;
     const tail = m[0].slice(3).toLowerCase();
-    if (tail.includes(base) || tail.length <= 14) t = t.slice(0, m.index).trim();
+    if (base.length >= 3 && tail.includes(base)) t = t.slice(0, m.index).trim();
     else break;
   }
   if (t.length > MAX_TITLE) t = t.slice(0, MAX_TITLE - 1) + '…';
@@ -40,12 +50,12 @@ export function toPromptLines(compressed) {
   return compressed.map((t) => `[${t.id} | ${t.domain} | ${t.title}]`).join('\n');
 }
 
-// Eligible: not pinned, not hidden, not in a non-default container, not already grouped (unless includeGrouped).
-export function selectEligibleTabs(tabs, { includeGrouped = false } = {}) {
+// Eligible: not pinned, not hidden, http(s)/file URL, optionally filter containers, not already grouped (unless includeGrouped).
+export function selectEligibleTabs(tabs, { includeGrouped = false, includeContainers = true } = {}) {
   return tabs.filter((t) =>
     !t.pinned &&
     !t.hidden &&
-    (!t.cookieStoreId || t.cookieStoreId === 'firefox-default') &&
+    (includeContainers || !t.cookieStoreId || t.cookieStoreId === 'firefox-default') &&
     (t.url && /^(https?:|file:)/.test(t.url)) &&
     (includeGrouped || t.groupId === -1 || t.groupId == null)
   );

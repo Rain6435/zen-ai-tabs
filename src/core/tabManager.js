@@ -1,6 +1,7 @@
 // Browser-side state machine: sanitized capture, atomic group application, FIFO snapshots, rollback.
 // Requires the `browser` global (Firefox/Zen WebExtension APIs).
 import { compressTabs, selectEligibleTabs } from './sanitize.js';
+import { VALID_TAB_GROUP_COLORS } from '../adapters/aiProvider.js';
 
 export const RING_SIZE = 10;
 const SNAP_KEY = 'snapshots';
@@ -13,10 +14,36 @@ export function withLock(fn) {
   return run;
 }
 
+function ensureTabGroupsApi() {
+  if (
+    typeof browser?.tabGroups?.query !== 'function' ||
+    typeof browser?.tabGroups?.update !== 'function' ||
+    typeof browser?.tabs?.group !== 'function'
+  ) {
+    throw new Error(
+      'browser.tabGroups API is unavailable. Requires Firefox 140+; on Zen Browser use the native Sine mod included in this repo.'
+    );
+  }
+}
+
+// Excludes cross-workspace Zen Folders (color "zen-workspace-color" / pinned-only) and Split Views.
+function filterManageableGroups(groups, tabs) {
+  const activeUnpinnedGroupIds = new Set(
+    tabs
+      .filter((t) => !t.pinned && t.groupId != null && t.groupId !== -1)
+      .map((t) => t.groupId)
+  );
+  return groups.filter(
+    (g) => VALID_TAB_GROUP_COLORS.includes(g.color) && activeUnpinnedGroupIds.has(g.id)
+  );
+}
+
 export async function captureSanitizedState(windowId) {
+  ensureTabGroupsApi();
   const tabs = await browser.tabs.query({ windowId });
   const eligible = selectEligibleTabs(tabs);
-  const groups = await browser.tabGroups.query({ windowId });
+  const rawGroups = await browser.tabGroups.query({ windowId });
+  const groups = filterManageableGroups(rawGroups, tabs);
   return {
     windowId,
     tabs: eligible,
@@ -36,13 +63,19 @@ async function writeRing(ring) {
 
 // Records window-wide layout: index, group membership, and group metadata.
 export async function captureSnapshot(windowId) {
+  ensureTabGroupsApi();
   const tabs = await browser.tabs.query({ windowId });
   const groups = await browser.tabGroups.query({ windowId });
   const snapshot = {
     ts: Date.now(),
     windowId,
-    tabs: tabs.map((t) => ({ id: t.id, index: t.index, groupId: t.groupId ?? -1, pinned: t.pinned })),
-    groups: groups.map((g) => ({ id: g.id, title: g.title || '', color: g.color, collapsed: g.collapsed })),
+    tabs: tabs.map((t) => ({ id: t.id, index: t.index, groupId: t.groupId ?? -1, pinned: !!t.pinned })),
+    groups: groups.map((g) => ({
+      id: g.id,
+      title: g.title || '',
+      color: VALID_TAB_GROUP_COLORS.includes(g.color) ? g.color : null,
+      collapsed: !!g.collapsed,
+    })),
   };
   const ring = await readRing();
   ring.push(snapshot);
@@ -56,30 +89,58 @@ export async function listSnapshots() {
 
 // Applies { groups: [{name, color, tabIds}] } to the window. Snapshot first; auto-restore on failure.
 export async function applyGroupDiff(diff, windowId) {
+  ensureTabGroupsApi();
+  const liveTabsList = await browser.tabs.query({ windowId });
+  const liveTabs = new Map(liveTabsList.map((t) => [t.id, t]));
+  const rawGroupsNow = await browser.tabGroups.query({ windowId });
+  const groupsNow = filterManageableGroups(rawGroupsNow, liveTabsList);
+
+  const existingNamesLower = new Set(groupsNow.map((x) => (x.title || '').toLowerCase()));
+  const plannedNewNames = new Set();
+  const usedTabIds = new Set();
+  const planned = [];
+  for (const g of diff?.groups || []) {
+    // Re-validate against live state: tab may have closed, moved, or been grouped since capture.
+    const tabIds = (g.tabIds || []).filter((id) => {
+      if (usedTabIds.has(id)) return false;
+      const t = liveTabs.get(id);
+      return t && !t.pinned && (t.groupId === -1 || t.groupId == null);
+    });
+    const key = String(g.name || '').trim().toLowerCase();
+    const isExisting = existingNamesLower.has(key) || plannedNewNames.has(key);
+    const minSize = isExisting ? 1 : 2;
+    if (!key || tabIds.length < minSize) continue;
+    for (const id of tabIds) usedTabIds.add(id);
+    if (!isExisting) plannedNewNames.add(key);
+    planned.push({ name: g.name, color: g.color, tabIds });
+  }
+
+  if (planned.length === 0) {
+    return { snapshotTs: null, applied: [] };
+  }
+
   const snapshot = await captureSnapshot(windowId);
-  const liveTabs = new Map((await browser.tabs.query({ windowId })).map((t) => [t.id, t]));
-  const groupsNow = await browser.tabGroups.query({ windowId });
   const applied = [];
   try {
-    for (const g of diff.groups) {
-      // Re-validate against live state: tab may have closed, moved, or been grouped since capture.
-      const tabIds = g.tabIds.filter((id) => {
-        const t = liveTabs.get(id);
-        return t && !t.pinned && (t.groupId === -1 || t.groupId == null);
-      });
-      if (tabIds.length < 2) continue;
-
+    for (const g of planned) {
       const existing = groupsNow.find((x) => (x.title || '').toLowerCase() === g.name.toLowerCase());
-      const groupId = existing
-        ? await browser.tabs.group({ tabIds, groupId: existing.id })
-        : await browser.tabs.group({ tabIds, createProperties: { windowId } });
-      await browser.tabGroups.update(groupId, { title: g.name, color: g.color, collapsed: false });
-      if (!existing) groupsNow.push({ id: groupId, title: g.name });
-      applied.push({ groupId, count: tabIds.length });
+      if (existing) {
+        await browser.tabs.group({ tabIds: g.tabIds, groupId: existing.id });
+        applied.push({ groupId: existing.id, count: g.tabIds.length });
+      } else {
+        const groupId = await browser.tabs.group({ tabIds: g.tabIds, createProperties: { windowId } });
+        await browser.tabGroups.update(groupId, { title: g.name, color: g.color, collapsed: false });
+        groupsNow.push({ id: groupId, title: g.name, color: g.color });
+        applied.push({ groupId, count: g.tabIds.length });
+      }
     }
     return { snapshotTs: snapshot.ts, applied };
   } catch (err) {
     await restoreSnapshot(snapshot).catch(() => {});
+    const ring = await readRing().catch(() => null);
+    if (ring) {
+      await writeRing(ring.filter((s) => s.ts !== snapshot.ts)).catch(() => {});
+    }
     throw err;
   }
 }
@@ -92,25 +153,31 @@ async function restoreSnapshot(snap) {
 
   // 1. Ungroup tabs that were ungrouped at snapshot time but are grouped now.
   const toUngroup = relevant
-    .filter((t) => t.groupId === -1)
+    .filter((t) => (t.groupId ?? -1) === -1)
     .map((t) => liveTabs.find((x) => x.id === t.id))
-    .filter((t) => t && t.groupId !== -1 && typeof browser.tabs.ungroup === 'function')
+    .filter((t) => t && (t.groupId ?? -1) !== -1 && typeof browser.tabs.ungroup === 'function')
     .map((t) => t.id);
   if (toUngroup.length) await browser.tabs.ungroup(toUngroup);
 
-  // 2. Restore group membership and metadata per original group.
+  // 2. Restore group membership and metadata per original group (skip pinned-only groups / Zen Folders).
   const byGroup = new Map();
   for (const t of relevant) {
-    if (t.groupId === -1) continue;
+    if ((t.groupId ?? -1) === -1) continue;
     if (!byGroup.has(t.groupId)) byGroup.set(t.groupId, []);
-    byGroup.get(t.groupId).push(t.id);
+    byGroup.get(t.groupId).push(t);
   }
-  for (const [origGroupId, ids] of byGroup) {
+  for (const [origGroupId, groupTabs] of byGroup) {
+    if (groupTabs.every((t) => t.pinned)) continue;
+    const ids = groupTabs.map((t) => t.id);
     const meta = snap.groups.find((g) => g.id === origGroupId) || {};
     const target = liveGroupsById.has(origGroupId)
       ? await browser.tabs.group({ tabIds: ids, groupId: origGroupId })
       : await browser.tabs.group({ tabIds: ids, createProperties: { windowId: snap.windowId } });
-    await browser.tabGroups.update(target, { title: meta.title || '', color: meta.color, collapsed: !!meta.collapsed });
+    const updateProps = { title: meta.title || '', collapsed: !!meta.collapsed };
+    if (VALID_TAB_GROUP_COLORS.includes(meta.color)) {
+      updateProps.color = meta.color;
+    }
+    await browser.tabGroups.update(target, updateProps);
   }
 
   // 3. Restore indexes in ascending order (best-effort; closed/pinned edge cases skipped).
@@ -123,12 +190,13 @@ async function restoreSnapshot(snap) {
   }
 }
 
-// Pops newest snapshot and restores it. FIFO ring: restoring removes that entry.
+// Restores newest snapshot before removing it from the FIFO ring.
 export async function rollbackLastState() {
+  ensureTabGroupsApi();
   const ring = await readRing();
-  const snap = ring.pop();
-  if (!snap) return { restored: false, reason: 'no snapshots' };
-  await writeRing(ring);
+  if (!ring.length) return { ok: true, restored: false, reason: 'no snapshots' };
+  const snap = ring[ring.length - 1];
   await restoreSnapshot(snap);
-  return { restored: true, ts: snap.ts };
+  await writeRing(ring.slice(0, -1));
+  return { ok: true, restored: true, ts: snap.ts };
 }

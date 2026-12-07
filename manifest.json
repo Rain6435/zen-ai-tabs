@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Zen AI Tabs",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "BYOK AI tab grouping for Zen/Firefox. Sanitized, schema-validated, snapshot-backed undo.",
+  "icons": {
+    "48": "src/ui/icon.svg",
+    "96": "src/ui/icon.svg"
+  },
   "browser_specific_settings": {
     "gecko": {
       "id": "zen-ai-tabs@local.invalid",
-      "strict_min_version": "128.0"
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["browsingActivity"]
+      }
     }
   },
   "permissions": ["tabs", "tabGroups", "storage"],
@@ -22,6 +29,7 @@
   },
   "action": {
     "default_title": "Zen AI Tabs",
+    "default_icon": "src/ui/icon.svg",
     "default_popup": "src/ui/popup.html"
   },
   "content_security_policy": {

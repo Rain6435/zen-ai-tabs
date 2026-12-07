@@ -1,9 +1,7 @@
-import { callProvider, validateGroups } from './adapters/aiProvider.js';
+import { callProvider, validateGroups, DEFAULT_MODELS } from './adapters/aiProvider.js';
 import { classifyLocal } from './adapters/localFirefox.js';
 import { toPromptLines } from './core/sanitize.js';
 import { withLock, captureSanitizedState, applyGroupDiff, rollbackLastState, listSnapshots } from './core/tabManager.js';
-
-const DEFAULT_MODELS = { gemini: 'gemini-3.1-flash-lite', claude: 'claude-haiku-5-5', openai: 'gpt-6-luna' };
 
 async function loadSettings() {
   const { settings = {} } = await browser.storage.local.get('settings');
@@ -18,9 +16,9 @@ async function loadSettings() {
     credential = { type: 'oauth', token: o.accessToken };
   }
   let model = settings.models?.[provider] || DEFAULT_MODELS[provider];
-  // Haiku 5.5 rejects Claude OAuth tokens here; Haiku 4.5 is the model verified to accept them.
+  // Haiku 5.5 rejects Claude OAuth tokens without Claude Code headers; Haiku 4.5 accepts them.
   if (provider === 'claude' && credential?.type === 'oauth' && !settings.models?.claude) {
-    model = 'claude-haiku-4-5-20251001';
+    model = DEFAULT_MODELS.claudeOauth;
   }
   return { provider, apiKey: credential, model };
 }
@@ -35,15 +33,29 @@ async function tidy(windowId) {
   const t0 = performance.now();
   const state = await captureSanitizedState(windowId);
   const t1 = performance.now();
-  if (state.tabs.length < 2) return { ok: true, groups: 0, tabs: 0, msg: 'Nothing to group' };
+  if (state.tabs.length === 0 || (state.tabs.length < 2 && state.existingGroups.length === 0)) {
+    return { ok: true, groups: 0, tabs: 0, msg: 'Nothing to group' };
+  }
 
+  const existingNames = state.existingGroups.map((g) => g.name);
   const allowed = new Set(state.tabs.map((t) => t.id));
   const raw =
     provider === 'local'
-      ? await classifyLocal(state.compressed, state.existingGroups.map((g) => g.name))
+      ? await classifyLocal(state.compressed, existingNames)
       : await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
   const t2 = performance.now();
-  const { groups, dropped } = validateGroups(raw, allowed);
+  const { groups, dropped } = validateGroups(raw, allowed, existingNames);
+
+  if (groups.length === 0) {
+    return {
+      ok: true,
+      groups: 0,
+      tabs: 0,
+      dropped,
+      msg: 'No matching groups found',
+      timings: { sanitizeMs: t1 - t0, apiMs: t2 - t1, applyMs: 0, totalMs: t2 - t0 },
+    };
+  }
 
   const result = await applyGroupDiff({ groups }, windowId);
   const t3 = performance.now();

@@ -1,0 +1,215 @@
+/* Zen AI Tabs — Sine mod chrome styles */
+
+#zen-ai-tabs-button .toolbarbutton-icon {
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 4px;
+}
+
+#zen-ai-tabs-panel {
+  --panel-padding: 0;
+}
+
+#zen-ai-tabs-panel .zat-root {
+  width: 324px;
+  padding: 14px;
+  color: var(--toolbox-textcolor, var(--toolbar-color, currentColor));
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#zen-ai-tabs-panel .zat-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+#zen-ai-tabs-panel .zat-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--zen-primary-color, #3b6ef5), #8b5cf6);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+#zen-ai-tabs-panel .zat-title {
+  font-size: 14px;
+  margin: 0;
+  font-weight: 650;
+}
+
+#zen-ai-tabs-panel .zat-subtitle,
+#zen-ai-tabs-panel .zat-hint {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+#zen-ai-tabs-panel .zat-card {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: var(--border-radius-medium, 10px);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+#zen-ai-tabs-panel .zat-field {
+  display: grid;
+  gap: 4px;
+}
+
+#zen-ai-tabs-panel .zat-field > span:not(.zat-hint) {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.78;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+#zen-ai-tabs-panel select,
+#zen-ai-tabs-panel input[type="text"],
+#zen-ai-tabs-panel input[type="password"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 7px;
+  background: var(--toolbar-field-background-color, color-mix(in srgb, currentColor 4%, transparent));
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+#zen-ai-tabs-panel select:focus,
+#zen-ai-tabs-panel input:focus {
+  border-color: var(--zen-primary-color, #3b6ef5);
+}
+
+#zen-ai-tabs-panel .zat-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+#zen-ai-tabs-panel .zat-switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#zen-ai-tabs-panel .zat-track {
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 24%, transparent);
+  position: relative;
+  transition: background 0.15s;
+}
+
+#zen-ai-tabs-panel .zat-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+#zen-ai-tabs-panel .zat-switch input:checked + .zat-track {
+  background: var(--zen-primary-color, #3b6ef5);
+}
+
+#zen-ai-tabs-panel .zat-switch input:checked + .zat-track::after {
+  transform: translateX(12px);
+}
+
+#zen-ai-tabs-panel .zat-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+#zen-ai-tabs-panel button {
+  font: inherit;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  cursor: pointer;
+}
+
+#zen-ai-tabs-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#zen-ai-tabs-panel button.zat-primary {
+  background: var(--zen-primary-color, #3b6ef5);
+  border-color: var(--zen-primary-color, #3b6ef5);
+  color: #fff;
+}
+
+#zen-ai-tabs-status {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: pre-line;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+#zen-ai-tabs-status:empty {
+  display: none;
+}
+
+#zen-ai-tabs-status[data-state="ok"] {
+  color: #5fd08a;
+}
+
+#zen-ai-tabs-status[data-state="err"] {
+  color: #ff7a70;
+}
+
+#zen-ai-tabs-status[data-state="busy"] {
+  color: var(--zen-primary-color, #7ea0ff);
+}
+
+#zen-ai-tabs-panel [hidden] {
+  display: none !important;
+}
+
+/* --- Unpinned <tab-group> repairs for Zen Browser ("groups" mode only; never touches zen-folder or split-view) --- */
+tab-group:not([split-view-group])[collapsed] tab[aria-hidden="true"] {
+  display: none !important;
+}
+
+tab-group:not([split-view-group]) > .tab-group-label-container {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px;
+  padding: 4px 8px !important;
+  margin: 2px 4px !important;
+  border-radius: var(--border-radius-medium, 6px) !important;
+  border-inline-start: 3px solid var(--tab-group-color, var(--zen-primary-color, currentColor)) !important;
+  background-color: var(--tab-group-color-pale, color-mix(in srgb, currentColor 8%, transparent)) !important;
+}
+
+tab-group:not([split-view-group]) > .tab-group-label-container > .tab-group-label {
+  font-weight: 600;
+  color: inherit;
+}

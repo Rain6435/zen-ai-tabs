@@ -1,0 +1,24 @@
+{
+  "id": "zen-ai-tabs",
+  "name": "Zen AI Tabs",
+  "description": "BYOK AI tab grouping for Zen Browser — native Zen Folders or unpinned Tab Groups, workspace-aware, sanitized, snapshot-backed undo.",
+  "homepage": "https://github.com/Rain6435/zen-ai-tabs",
+  "readme": "https://raw.githubusercontent.com/Rain6435/zen-ai-tabs/main/README.md",
+  "version": "1.3.0",
+  "author": "Rain6435",
+  "supportsUnload": true,
+  "style": {
+    "chrome": "zen/userChrome.css"
+  },
+  "scripts": {
+    "zen-ai-tabs.uc.mjs": {
+      "include": [
+        "chrome://browser/content/browser.xhtml"
+      ]
+    }
+  },
+  "preferences": "preferences.json",
+  "ai": "yes",
+  "fork": ["zen"],
+  "tags": ["Tabs", "Folders", "Tab Groups", "AI", "Productivity"]
+}

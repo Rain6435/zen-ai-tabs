@@ -1,6 +1,9 @@
+import { DEFAULT_MODELS } from '../adapters/aiProvider.js';
+
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { gemini: 'gemini-3.1-flash-lite', claude: 'claude-haiku-5-5', openai: 'gpt-6-luna' };
 const statusEl = $('status');
+let saveChain = Promise.resolve();
+let keyDirty = false;
 
 // state: '' | 'ok' | 'err' | 'busy' (true is accepted as 'err')
 function setStatus(text, state = '') {
@@ -13,11 +16,17 @@ async function loadSettings() {
   return settings;
 }
 
-async function saveSettings(patch) {
-  const s = await loadSettings();
-  const next = { ...s, ...patch };
-  await browser.storage.local.set({ settings: next });
-  return next;
+function saveSettings(patchOrFn) {
+  const run = saveChain.then(async () => {
+    const s = await loadSettings();
+    const patch = typeof patchOrFn === 'function' ? patchOrFn(s) : patchOrFn;
+    if (!patch) return s;
+    const next = { ...s, ...patch };
+    await browser.storage.local.set({ settings: next });
+    return next;
+  });
+  saveChain = run.catch(() => {});
+  return run;
 }
 
 async function refreshFields() {
@@ -29,7 +38,8 @@ async function refreshFields() {
   $('key').value = oauthOn ? '' : s.keys?.[p] || '';
   $('key').placeholder = oauthOn ? 'OAuth token saved (paste to replace)' : 'API key';
   $('model').value = s.models?.[p] || '';
-  $('model').placeholder = DEFAULTS[p];
+  $('model').placeholder = oauthOn ? DEFAULT_MODELS.claudeOauth : (DEFAULT_MODELS[p] || '');
+  keyDirty = false;
   const isLocal = p === 'local';
   $('keyField').hidden = isLocal;
   $('modelField').hidden = isLocal;
@@ -45,43 +55,87 @@ async function refreshFields() {
   }
 }
 
-// Accepts either the raw accessToken or the full ~/.claude/.credentials.json (same as jobby's paste flow).
+// Accepts either raw sk-ant-oat01-* accessToken or full ~/.claude/.credentials.json.
 function parseOauthPaste(text) {
+  const trimmed = String(text || '').trim();
   try {
-    const parsed = JSON.parse(text);
+    const parsed = JSON.parse(trimmed);
     const o = parsed?.claudeAiOauth ?? parsed?.oauth;
     if (o?.accessToken) return { accessToken: o.accessToken.trim(), expiresAt: o.expiresAt ?? null };
   } catch {
-    /* not JSON: treat as raw token */
+    /* not JSON: check raw OAuth token format */
+  }
+  if (/^sk-ant-oat\d*-/i.test(trimmed)) {
+    return { accessToken: trimmed, expiresAt: null };
   }
   return null;
 }
 
+async function flushInputs({ refresh = false } = {}) {
+  let savedOauth = false;
+  const p = $('provider').value || 'gemini';
+  const modelVal = $('model').value.trim();
+  const keyVal = $('key').value.trim();
+  const oauthChecked = $('oauthToggle').checked;
+  const dirty = keyDirty;
+  keyDirty = false;
+
+  await saveSettings((s) => {
+    const curProvider = s.provider || 'gemini';
+    const patch = {};
+    const prevModel = s.models?.[curProvider] || '';
+    if (modelVal !== prevModel) {
+      const nextModels = { ...(s.models || {}) };
+      if (modelVal) nextModels[curProvider] = modelVal;
+      else delete nextModels[curProvider];
+      patch.models = nextModels;
+    }
+    if (dirty) {
+      if (!keyVal) {
+        if (curProvider === 'claude' && s.claudeAuth === 'oauth') {
+          patch.oauth = {};
+        } else {
+          const nextKeys = { ...(s.keys || {}) };
+          delete nextKeys[curProvider];
+          patch.keys = nextKeys;
+        }
+      } else if (curProvider === 'claude') {
+        const oauth = parseOauthPaste(keyVal);
+        if (oauth) {
+          patch.claudeAuth = 'oauth';
+          patch.oauth = oauth;
+          savedOauth = true;
+        } else if (oauthChecked) {
+          patch.claudeAuth = 'oauth';
+          patch.oauth = { accessToken: keyVal, expiresAt: null };
+          savedOauth = true;
+        } else {
+          patch.claudeAuth = 'apikey';
+          patch.keys = { ...(s.keys || {}), claude: keyVal };
+        }
+      } else {
+        patch.keys = { ...(s.keys || {}), [curProvider]: keyVal };
+      }
+    }
+    return Object.keys(patch).length ? patch : null;
+  });
+
+  if (savedOauth) setStatus('Claude OAuth token saved');
+  if (refresh && dirty) await refreshFields();
+}
+
 $('provider').addEventListener('change', async (e) => {
+  await flushInputs({ refresh: false });
   await saveSettings({ provider: e.target.value });
   await refreshFields();
 });
 
-$('key').addEventListener('change', async (e) => {
-  const s = await loadSettings();
-  const p = s.provider || 'gemini';
-  const value = e.target.value.trim();
-  if (!value) return;
-  if (p === 'claude') {
-    const oauth = parseOauthPaste(value);
-    if (oauth) {
-      await saveSettings({ claudeAuth: 'oauth', oauth });
-      setStatus('Claude OAuth token saved');
-      return refreshFields();
-    }
-    if ($('oauthToggle').checked) {
-      await saveSettings({ claudeAuth: 'oauth', oauth: { accessToken: value, expiresAt: null } });
-      return refreshFields();
-    }
-    await saveSettings({ claudeAuth: 'apikey', keys: { ...(s.keys || {}), claude: value } });
-    return refreshFields();
-  }
-  await saveSettings({ keys: { ...(s.keys || {}), [p]: value } });
+$('key').addEventListener('input', () => {
+  keyDirty = true;
+});
+
+$('key').addEventListener('change', async () => {
+  await flushInputs({ refresh: true });
 });
 
 $('oauthToggle').addEventListener('change', async (e) => {
@@ -89,10 +143,8 @@ $('oauthToggle').addEventListener('change', async (e) => {
   await refreshFields();
 });
 
-$('model').addEventListener('change', async (e) => {
-  const s = await loadSettings();
-  const p = s.provider || 'gemini';
-  await saveSettings({ models: { ...(s.models || {}), [p]: e.target.value.trim() } });
+$('model').addEventListener('change', async () => {
+  await flushInputs({ refresh: false });
 });
 
 function setBusy(busy) {
@@ -101,21 +153,22 @@ function setBusy(busy) {
 }
 
 $('tidy').addEventListener('click', async () => {
-  const s = await loadSettings();
-  if ((s.provider || 'gemini') === 'local') {
-    // Must run in the click's user gesture; optional permission gates the trial API.
+  const selectedProvider = $('provider').value;
+  if (selectedProvider === 'local') {
+    // Must run first in the click's user gesture; optional permission gates browser.trial.ml visibility.
+    const granted = await browser.permissions.request({ permissions: ['trialML'] });
+    if (!granted) return setStatus('Permission trialML was not granted', 'err');
     if (typeof browser.trial?.ml?.createEngine !== 'function') {
       return setStatus(
         'Firefox on-device AI not available. Set browser.ml.enable and extensions.ml.enabled to true in about:config, then restart.',
         'err'
       );
     }
-    const granted = await browser.permissions.request({ permissions: ['trialML'] });
-    if (!granted) return setStatus('Permission trialML was not granted', 'err');
   }
   setBusy(true);
   setStatus('Grouping tabs…', 'busy');
   try {
+    await flushInputs({ refresh: true });
     const win = await browser.windows.getCurrent();
     const r = await browser.runtime.sendMessage({ type: 'tidy', windowId: win.id });
     if (!r?.ok) return setStatus(r?.error || 'Failed', 'err');
@@ -138,8 +191,8 @@ $('undo').addEventListener('click', async () => {
   setBusy(true);
   try {
     const r = await browser.runtime.sendMessage({ type: 'undo' });
-    if (!r?.ok) return setStatus(r?.error || r?.reason || 'Nothing to undo', 'err');
-    setStatus(r.restored ? 'Restored previous layout' : (r.reason || 'Nothing to undo'), r.restored ? 'ok' : 'err');
+    if (!r?.ok) return setStatus(r?.error || 'Undo failed', 'err');
+    setStatus(r.restored ? 'Restored previous layout' : (r.reason || 'Nothing to undo'), r.restored ? 'ok' : '');
   } catch (e) {
     setStatus(e.message || String(e), 'err');
   } finally {

@@ -2,7 +2,14 @@
 import { toPromptLines } from '../core/sanitize.js';
 
 export const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
+export const VALID_TAB_GROUP_COLORS = ['grey', ...COLORS];
 export const MAX_NAME = 18;
+export const DEFAULT_MODELS = {
+  gemini: 'gemini-3.1-flash-lite',
+  claude: 'claude-haiku-5-5',
+  claudeOauth: 'claude-haiku-4-5-20251001',
+  openai: 'gpt-6-luna',
+};
 const TIMEOUT_MS = 20000;
 
 export const GROUP_SCHEMA = {
@@ -31,7 +38,7 @@ const SYSTEM = [
   'Input lines are "[ID | domain | title]". Output only the JSON defined by the schema.',
   'Rules: each tabId may appear in at most one group; only use IDs from the input;',
   'reuse an existing group name exactly when a tab fits it; create at most 8 new groups;',
-  'do not create groups with fewer than 2 tabs; leave unrelated tabs out.',
+  'do not create new groups with fewer than 2 tabs (1 tab is allowed when reusing an existing group name); leave unrelated tabs out.',
   'Group name: one emoji then a short label, max 18 characters.',
 ].join(' ');
 
@@ -69,6 +76,11 @@ async function post(url, headers, body) {
     }
   } catch (e) {
     if (e.name === 'AbortError') throw new ProviderError('Provider timeout');
+    if (e instanceof TypeError) {
+      throw new ProviderError(
+        `Network/CORS error calling ${new URL(url).hostname} — check connectivity and extension site permissions (${e.message})`
+      );
+    }
     throw e;
   } finally {
     clearTimeout(timer);
@@ -84,8 +96,8 @@ function parseJsonPayload(s) {
   }
 }
 
-// Gemini: generateContent with responseMimeType + responseSchema (REST, camelCase).
-export async function callGemini(compressed, apiKey, model = 'gemini-3.1-flash-lite', existingGroups = []) {
+// Gemini: generateContent with responseMimeType + responseJsonSchema (REST, camelCase).
+export async function callGemini(compressed, apiKey, model = DEFAULT_MODELS.gemini, existingGroups = []) {
   const data = await post(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     { 'x-goog-api-key': apiKey },
@@ -94,27 +106,40 @@ export async function callGemini(compressed, apiKey, model = 'gemini-3.1-flash-l
       contents: [{ role: 'user', parts: [{ text: buildUserPrompt(compressed, existingGroups) }] }],
       generationConfig: {
         temperature: 0,
-        maxOutputTokens: 1024,
+        maxOutputTokens: 4096,
         responseMimeType: 'application/json',
-        responseSchema: GROUP_SCHEMA,
+        responseJsonSchema: GROUP_SCHEMA,
       },
     }
   );
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('');
-  if (!text) throw new ProviderError('Gemini returned no content');
-  return parseJsonPayload(text);
+  const candidate = data?.candidates?.[0];
+  const text = candidate?.content?.parts
+    ?.filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
+    .join('');
+  if (!text) {
+    if (candidate?.finishReason === 'MAX_TOKENS') throw new ProviderError('Gemini output truncated (MAX_TOKENS)');
+    throw new ProviderError('Gemini returned no content');
+  }
+  try {
+    return parseJsonPayload(text);
+  } catch (e) {
+    if (candidate?.finishReason === 'MAX_TOKENS') throw new ProviderError('Gemini output truncated (MAX_TOKENS)');
+    throw e;
+  }
 }
 
-// Claude: single enforced tool call. Haiku 5.5 only.
+// Claude: single enforced tool call.
 // credential: API key string, or { type: 'apikey' | 'oauth', token }.
-// OAuth (Claude Pro/Max, from ~/.claude/.credentials.json) is Bearer-auth with the oauth beta flag,
-// the same mechanism jobby's ANTHROPIC_AUTH_TOKEN path uses. Restricted to Haiku, as jobby does:
-// non-Haiku models return a generic 400 for OAuth tokens outside the Claude Code client.
-export async function callClaude(compressed, credential, model = 'claude-haiku-5-5', existingGroups = []) {
+// OAuth (Claude Pro/Max, from ~/.claude/.credentials.json) uses Bearer auth with the oauth beta flag;
+// non-exempt models reject OAuth tokens outside Claude Code, so Haiku 4.5 is the OAuth default.
+export async function callClaude(compressed, credential, model = DEFAULT_MODELS.claude, existingGroups = []) {
   const TOOL = 'apply_tab_groups';
   const auth = typeof credential === 'string' ? { type: 'apikey', token: credential } : credential;
   if (auth.type === 'oauth' && !/haiku/i.test(model)) {
-    throw new ProviderError('Claude OAuth tokens are limited to Haiku models. Set the model to claude-haiku-5-5.');
+    throw new ProviderError(
+      'Claude OAuth tokens are limited to Haiku models. Leave Model blank for the OAuth default (claude-haiku-4-5-20251001).'
+    );
   }
   const headers =
     auth.type === 'oauth'
@@ -123,12 +148,13 @@ export async function callClaude(compressed, credential, model = 'claude-haiku-5
   headers['anthropic-version'] = '2023-06-01';
   headers['anthropic-dangerous-direct-browser-access'] = 'true';
 
+  const supportsTemperature = !/^(?:claude-(?:haiku|sonnet|opus)-|claude-)(?:5|6)(?:[-.]|$)/i.test(model);
   let data;
   try {
     data = await post('https://api.anthropic.com/v1/messages', headers, {
       model,
-      max_tokens: 1024,
-      temperature: 0,
+      max_tokens: 4096,
+      ...(supportsTemperature ? { temperature: 0 } : {}),
       system: SYSTEM,
       tools: [{ name: TOOL, description: 'Apply the tab grouping plan.', input_schema: GROUP_SCHEMA }],
       tool_choice: { type: 'tool', name: TOOL },
@@ -141,40 +167,56 @@ export async function callClaude(compressed, credential, model = 'claude-haiku-5
     }
     if (auth.type === 'oauth' && e.status === 429) {
       throw new ProviderError(
-        'Claude subscription Code usage limit hit for this ~5-hour window. This is separate from API credits.',
+        `Claude OAuth rejected or rate-limited (${e.message}). If not at your 5-hour subscription limit, set Model to claude-haiku-4-5-20251001 (newer models require Claude Code client headers).`,
         429
       );
     }
     throw e;
   }
   const block = data?.content?.find((b) => b.type === 'tool_use' && b.name === TOOL);
-  if (!block || typeof block.input !== 'object') throw new ProviderError('Claude returned no tool_use block');
+  if (!block || typeof block.input !== 'object') {
+    if (data?.stop_reason === 'max_tokens') throw new ProviderError('Claude output truncated (max_tokens)');
+    throw new ProviderError('Claude returned no tool_use block');
+  }
   return block.input;
 }
 
-// OpenAI: Chat Completions with strict json_schema, reasoning disabled.
-export async function callOpenAI(compressed, apiKey, model = 'gpt-6-luna', existingGroups = []) {
+// OpenAI: Chat Completions with strict json_schema.
+export async function callOpenAI(compressed, apiKey, model = DEFAULT_MODELS.openai, existingGroups = []) {
+  const payload = {
+    model,
+    max_completion_tokens: 4096,
+    messages: [
+      { role: 'system', content: SYSTEM },
+      { role: 'user', content: buildUserPrompt(compressed, existingGroups) },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: { name: 'apply_tab_groups', strict: true, schema: GROUP_SCHEMA },
+    },
+  };
+  // gpt-6-luna supports reasoning_effort: 'none' for lowest latency; other models may reject it.
+  if (/^gpt-6-luna(?:-|$)/i.test(model)) {
+    payload.reasoning_effort = 'none';
+  }
   const data = await post(
     'https://api.openai.com/v1/chat/completions',
     { authorization: `Bearer ${apiKey}` },
-    {
-      model,
-      // gpt-6-luna: none/low/medium/high/xhigh/max; none = no reasoning tokens, lowest latency.
-      reasoning_effort: 'none',
-      max_completion_tokens: 1024,
-      messages: [
-        { role: 'system', content: SYSTEM },
-        { role: 'user', content: buildUserPrompt(compressed, existingGroups) },
-      ],
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'apply_tab_groups', strict: true, schema: GROUP_SCHEMA },
-      },
-    }
+    payload
   );
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) throw new ProviderError('OpenAI returned no content');
-  return parseJsonPayload(content);
+  const choice = data?.choices?.[0];
+  if (choice?.message?.refusal) throw new ProviderError(`OpenAI refused request: ${choice.message.refusal}`);
+  const content = choice?.message?.content;
+  if (!content) {
+    if (choice?.finish_reason === 'length') throw new ProviderError('OpenAI output truncated (length)');
+    throw new ProviderError('OpenAI returned no content');
+  }
+  try {
+    return parseJsonPayload(content);
+  } catch (e) {
+    if (choice?.finish_reason === 'length') throw new ProviderError('OpenAI output truncated (length)');
+    throw e;
+  }
 }
 
 const ADAPTERS = { gemini: callGemini, claude: callClaude, openai: callOpenAI };
@@ -187,7 +229,10 @@ export function callProvider(provider, compressed, apiKey, model, existingGroups
 
 // Schema validation + sanitization of model output. Never trusts IDs or structure.
 // allowedIds: Set<number> of tab IDs that were actually sent.
-export function validateGroups(raw, allowedIds) {
+export function validateGroups(raw, allowedIds, existingGroupNames = []) {
+  const existingSet = new Set(
+    [...existingGroupNames].map((n) => String(n || '').trim().toLowerCase()).filter(Boolean)
+  );
   const seen = new Set();
   const out = [];
   let dropped = 0;
@@ -197,15 +242,18 @@ export function validateGroups(raw, allowedIds) {
     const color = COLORS.includes(g?.color) ? g.color : 'blue';
     const ids = Array.isArray(g?.tabIds) ? g.tabIds : [];
     const clean = [];
+    const localSeen = new Set();
     for (const id of ids) {
-      if (Number.isInteger(id) && allowedIds.has(id) && !seen.has(id)) {
-        seen.add(id);
+      if (Number.isInteger(id) && allowedIds.has(id) && !seen.has(id) && !localSeen.has(id)) {
+        localSeen.add(id);
         clean.push(id);
       } else {
         dropped++;
       }
     }
-    if (!name || clean.length < 2) continue;
+    const minSize = existingSet.has(name.toLowerCase()) ? 1 : 2;
+    if (!name || clean.length < minSize) continue;
+    for (const id of clean) seen.add(id);
     out.push({ name, color, tabIds: clean });
   }
   return { groups: out, dropped };

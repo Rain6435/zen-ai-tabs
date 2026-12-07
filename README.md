@@ -1,78 +1,100 @@
 # Zen AI Tabs
 
-AI tab grouping for [Zen Browser](https://zen-browser.app) (Firefox-based), as a standard WebExtension. No `userChrome.js`, no autoconfig, no Sine mods.
+BYOK AI tab grouping for **Zen Browser** (native Sine mod) and **Firefox 140+** (MV3 WebExtension), sharing one sanitized core and snapshot-backed undo.
 
-- Bring your own key: Google Gemini, Anthropic Claude, or OpenAI. Requests go directly from your browser to the provider. No proxy, no telemetry.
-- "Tidy Ungrouped" groups ungrouped, unpinned tabs in the current window into named, colored groups. Existing group names are reused.
-- "Undo" restores the previous layout: tab indexes, group membership, and group titles and colors. The last 10 states are kept.
-- Pinned tabs, hidden tabs, and tabs in non-default containers are never touched.
+- **Bring your own AI**: Google Gemini, Anthropic Claude (API key or Pro/Max OAuth), OpenAI, or local on-device ML (`zero-shot-classification`). Requests go directly from your browser. No proxy, no telemetry.
+- **Tidy ungrouped**: Groups ungrouped, unpinned tabs in the current workspace/window into named groups. Reuses existing groups (including single-tab additions).
+- **Undo**: Restores the previous layout (membership, pins, order, titles, colors, collapsed state). Keeps the last 10 snapshots.
 
-## Requirements
+---
 
-- Zen Browser or Firefox with the `tabGroups` WebExtension API (Firefox 138+). Confirm your browser exposes `browser.tabGroups` before relying on this (see Caveats).
-- An API key for at least one provider.
+## Which version should I use?
 
-## Install (development, temporary)
+### 1. Zen Browser (Native Sine Mod — Recommended)
 
+Standard `browser.tabGroups` WebExtensions do not work reliably out of the box on Zen Browser because Zen disables `browser.tabs.groups.enabled`, replaces native `<tab-group>` UI with pinned-only **Zen Folders** (`<zen-folder>` with `color: "zen-workspace-color"`), lacks vertical-sidebar collapse CSS and context menus for plain `<tab-group>`s, has a `ZenWindowSync` `addTabGroup([])` crash with multiple windows, and does not expose a WebExtension API for Zen Folders or Workspaces.
+
+The Sine mod (`theme.json`, `zen-ai-tabs.uc.mjs`, `zen/`) runs directly in Zen's chrome scope and supports two modes (selectable in the toolbar popup or Zen Settings → Sine Mods):
+
+- **Native Zen Folders (default)**: Pins grouped tabs into real `<zen-folder>` folders in the active workspace using `gZenFolders.createFolder` (and unpins them cleanly on Undo).
+- **Unpinned Tab Groups**: Keeps tabs unpinned using `gBrowser.addTabGroup` anchored safely outside existing groups, enables `browser.tabs.groups.enabled`, injects collapse/color CSS, and patches `ZenWindowSync` for multi-window safety.
+
+**Install on Zen (via [Sine](https://github.com/CosmoCreeper/Sine)):**
+1. Open **Settings → Sine Mods**.
+2. Install this repository (`Rain6435/zen-ai-tabs`).
+3. Click the **Zen AI Tabs** toolbar button (or press `Ctrl+Shift+Y` / `Cmd+Shift+Y`), choose a mode & provider, and paste your key (or select **Local On-Device**).
+
+### 2. Firefox 140+ (Standard WebExtension)
+
+Works natively on Firefox 140+ (where `browser.tabGroups` and `data_collection_permissions` are supported).
+
+**Development (temporary):**
 1. Clone this repo.
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Click **Load Temporary Add-on…** and select `manifest.json`.
-4. Click the extension's toolbar button, choose a provider, paste your key, and optionally set a model.
+4. Click the toolbar button, choose a provider, paste your key, and click **Tidy ungrouped**.
 
-Temporary add-ons are removed when the browser restarts. Reload them from the same page.
-
-## Install (permanent, self-distributed)
-
-Firefox and Zen only keep add-ons that are signed by Mozilla.
-
-1. `./scripts/package.sh` → creates `dist/zen-ai-tabs.xpi`.
-2. Submit the `.xpi` to [addons.mozilla.org](https://addons.mozilla.org/developers/) as an **unlisted** add-on to get it signed.
+**Permanent (self-distributed `.xpi`):**
+Firefox and Zen only persist add-ons signed by Mozilla.
+1. `./scripts/package.sh` → builds `dist/zen-ai-tabs.xpi` (containing `manifest.json` and `src/`).
+2. Submit `dist/zen-ai-tabs.xpi` to [addons.mozilla.org](https://addons.mozilla.org/developers/) as an **unlisted** add-on to get it signed.
 3. Install the signed `.xpi` from `about:addons` (gear menu → *Install Add-on From File…*).
+
+---
 
 ## Providers and defaults
 
 | Provider | Default model | Endpoint | Notes |
 |---|---|---|---|
-| Gemini | `gemini-3.1-flash-lite` | `generativelanguage.googleapis.com` | `responseSchema` structured output |
-| Claude | `claude-haiku-5-5` | `api.anthropic.com/v1/messages` | forced single tool call |
-| OpenAI | `gpt-6-luna` | `api.openai.com/v1/chat/completions` | `reasoning_effort: none`, strict `json_schema` |
+| Gemini | `gemini-3.1-flash-lite` | `generativelanguage.googleapis.com` | `responseJsonSchema` structured output (`4096` max tokens) |
+| Claude (API key) | `claude-haiku-5-5` | `api.anthropic.com/v1/messages` | Forced single tool call (`temperature` omitted on Claude 5+) |
+| Claude (OAuth) | `claude-haiku-4-5-20251001` | `api.anthropic.com/v1/messages` | Paste `~/.claude/.credentials.json` or `sk-ant-oat…` token |
+| OpenAI | `gpt-6-luna` | `api.openai.com/v1/chat/completions` | Strict `json_schema` (`reasoning_effort: none` for `gpt-6-luna`) |
+| Local On-Device | `zero-shot-classification` | On-device (no network after download) | Sine mod auto-enables `browser.ml.enable`; WebExtension requests `trialML` |
 
-Leave the model field blank to use the default. Any model ID that your key can access will work in the field.
-
-Output from the model is validated before anything moves: names are truncated to 18 characters, colors are restricted to the allowed set, tab IDs must have been sent in the request, no tab appears twice, and groups with fewer than two tabs are dropped.
+Leave **Model** blank to use the default. Output from cloud providers is validated before moving tabs: names are truncated to 18 characters, colors are restricted to the allowed set, tab IDs must belong to eligible tabs sent in the request, no tab appears twice, and new groups require at least 2 tabs (1 tab allowed when matching an existing group).
 
 ## Privacy
 
-- Only `[ID | domain | title]` is sent. URLs, query strings, and fragments are never sent.
-- API keys are stored in `browser.storage.local` in plaintext on your machine.
+- Only `[ID | domain | title]` is sent to cloud providers. Full URLs, paths, query strings, and fragments are never sent.
+- Keys and OAuth tokens are stored locally only (`browser.storage.local` in the WebExtension; `extensions.zen-ai-tabs.*` in Zen prefs for the Sine mod).
 
-## Benchmark
+## Benchmark & Tests
 
 ```sh
+node --test tests/*.test.mjs
 node bench/bench.mjs <gemini|claude|openai> <API_KEY> [model] [runs]
 ```
-
-Runs on a synthetic 50-tab set. Reports sanitize, API round trip, and validation times per run. The apply step needs a live browser and is not included. Use the popup's timing readout for end-to-end numbers.
 
 ## Layout
 
 ```
-manifest.json            MV3 manifest (tabs, tabGroups, storage)
-src/background.js        message router, serialized operations
-src/core/sanitize.js     URL stripping, title cleaning, eligibility filter
-src/core/tabManager.js   capture, apply, snapshot ring, rollback
-src/adapters/aiProvider.js  Gemini / Claude / OpenAI adapters + output validation
-src/ui/popup.{html,js}   popup UI
-bench/bench.mjs          latency benchmark
-scripts/package.sh       builds dist/zen-ai-tabs.xpi
+manifest.json            MV3 WebExtension manifest (Firefox 140+)
+theme.json               Sine mod manifest (Zen Browser)
+preferences.json         Sine mod settings schema (Zen Settings)
+zen-ai-tabs.uc.mjs       Sine mod entry point (toolbar panel, shortcut, prefs)
+zen/
+  zenTabManager.mjs      Native Zen Folders & patched Tab Groups manager + undo
+  localChrome.mjs        Chrome-scope EngineProcess local ML adapter
+  userChrome.css         Panel styling + unpinned tab-group collapse/color CSS
+src/
+  background.js          WebExtension message router, serialized operations
+  core/sanitize.js       URL stripping, title cleaning, eligibility filter
+  core/tabManager.js     WebExtension capture, apply, snapshot ring, rollback
+  adapters/aiProvider.js Gemini / Claude / OpenAI adapters + output validation
+  adapters/localFirefox.js  trialML adapter + shared local-ML grouping helpers
+  ui/popup.{html,css,js} WebExtension popup UI
+  ui/icon.svg            Extension icon
+tests/*.test.mjs         Unit tests (node --test)
+bench/bench.mjs          Latency benchmark
+scripts/package.sh       Validates JSON and builds dist/zen-ai-tabs.xpi
 ```
 
 ## Caveats
 
-- **Unverified on Zen.** The Firefox `tabGroups` API is the assumed backend. If Zen does not expose it, *Tidy* will fail and the popup will show the error. Check `browser.tabGroups` in the background console first.
-- **Live provider calls are not covered by tests.** The benchmark exercises them only when run with a real key.
-- **Scope.** Grouping works on the current window. Zen workspaces are not read.
-- **Ungroup on rollback** requires `browser.tabs.ungroup`. If unavailable, undo restores membership but cannot remove groups from tabs that were ungrouped.
+- **Zen Browser WebExtension mode**: If you run the WebExtension directly in Zen instead of the Sine mod, `browser.tabGroups` has known Zen limitations (missing native `<tab-group>` collapse CSS/context menu and `ZenWindowSync` multi-window bugs unless paired with `Advanced-Tab-Groups`). The WebExtension filters out pinned Zen Folders so Undo won't crash on `zen-workspace-color`.
+- **Container & Workspace tabs**: The Sine mod scopes strictly to the active Zen workspace and supports container-bound workspaces (`cookieStoreId`), while excluding pinned tabs, Essentials, Glance previews, and Split Views.
+- **Local ML first run**: The first run downloads the on-device zero-shot classification model (~250 MB). In the WebExtension, `browser.ml.enable` and `extensions.ml.enabled` must both be `true` in `about:config`.
 
 ## License
 
