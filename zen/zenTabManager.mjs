@@ -1,6 +1,6 @@
 // Chrome-scope Zen Browser tab & folder manager.
 // Supports Native Zen Folders (gZenFolders) and patched Unpinned Tab Groups (gBrowser.addTabGroup).
-import { compressTabs } from '../src/core/sanitize.js';
+import { compressTabs, cleanDomain, cleanTitle } from '../src/core/sanitize.js';
 
 export const RING_SIZE = 10;
 
@@ -64,6 +64,21 @@ function isTabInWorkspace(tab, workspaceId) {
   return !workspaceId || tab?.getAttribute?.('zen-workspace-id') === workspaceId;
 }
 
+function collectSampleTitles(win, el, max = 6) {
+  const out = [];
+  for (const tab of Array.from(el?.tabs || [])) {
+    if (!tab || tab.isConnected === false || tab.hasAttribute?.('zen-empty-tab')) continue;
+    const url = getTabUrl(win, tab);
+    const domain = cleanDomain(url);
+    const title = cleanTitle(getTabTitle(tab), domain);
+    if (title) {
+      out.push(domain && domain !== 'local' ? `${title} (${domain})` : title);
+    }
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 function collectExistingGroups(win, workspaceId, mode) {
   const wsEl = getWorkspaceElement(win, workspaceId);
   const out = [];
@@ -82,7 +97,7 @@ function collectExistingGroups(win, workspaceId, mode) {
       if (seen.has(el)) continue;
       seen.add(el);
       const name = getGroupLabel(el);
-      if (name) out.push({ id: el.id, name, el });
+      if (name) out.push({ id: el.id, name, el, sampleTitles: collectSampleTitles(win, el) });
     }
     return out;
   }
@@ -103,7 +118,7 @@ function collectExistingGroups(win, workspaceId, mode) {
     if (seen.has(el)) continue;
     seen.add(el);
     const name = getGroupLabel(el);
-    if (name) out.push({ id: el.id, name, color: el.color, el });
+    if (name) out.push({ id: el.id, name, color: el.color, el, sampleTitles: collectSampleTitles(win, el) });
   }
   return out;
 }

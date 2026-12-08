@@ -344,7 +344,7 @@ function waitForZenReady(timeoutMs = 15000) {
         const allowed = new Set(state.tabs.map((t) => t.id));
         const raw =
           provider === 'local'
-            ? await classifyChromeLocal(state.compressed, existingNames, { win: window })
+            ? await classifyChromeLocal(state.compressed, state.existingGroups, { win: window })
             : await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
         const t2 = performance.now();
 

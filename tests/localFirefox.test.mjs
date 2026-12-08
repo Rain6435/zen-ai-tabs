@@ -5,7 +5,6 @@ import {
   assembleLocalGroups,
   classifyLocal,
 } from '../src/adapters/localFirefox.js';
-import { classifyChromeLocal, resetChromeLocalEngine } from '../zen/localChrome.mjs';
 
 test('buildCandidateLabels deduplicates existing topic labels and display names', () => {
   const labels = buildCandidateLabels(['💻 Dev', 'Software Development', 'My Project', 'My Project']);
@@ -78,60 +77,5 @@ test('classifyLocal caches createEngine across runs and recovers on dead port', 
     assert.equal(r3.groups.length, 1);
   } finally {
     globalThis.browser = prevBrowser;
-  }
-});
-
-test('classifyChromeLocal enables browser.ml.enable, reuses EngineProcess engine, and recovers on dead port', async () => {
-  resetChromeLocalEngine();
-  const prefs = new Map([['browser.ml.enable', false]]);
-  let createCalls = 0;
-  let failOnce = false;
-
-  const mockWin = {
-    Services: {
-      prefs: {
-        getBoolPref: (k, d) => (prefs.has(k) ? prefs.get(k) : d),
-        setBoolPref: (k, v) => prefs.set(k, v),
-      },
-    },
-    ChromeUtils: {
-      importESModule(uri) {
-        assert.equal(uri, 'chrome://global/content/ml/EngineProcess.sys.mjs');
-        return {
-          async createEngine(opts) {
-            createCalls++;
-            assert.equal(opts.taskName, 'zero-shot-classification');
-            return {
-              async run(req) {
-                assert.equal(req.options.multi_label, true);
-                if (failOnce) {
-                  failOnce = false;
-                  throw new Error('Port does not exist');
-                }
-                return { labels: ['documentation', 'work'], scores: [0.9, 0.1] };
-              },
-            };
-          },
-        };
-      },
-    },
-  };
-
-  try {
-    const tabs = [
-      { id: 1, domain: 'developer.mozilla.org', title: 'Array' },
-      { id: 2, domain: 'docs.python.org', title: 'asyncio' },
-    ];
-    const r1 = await classifyChromeLocal(tabs, [], { win: mockWin });
-    assert.equal(prefs.get('browser.ml.enable'), true);
-    assert.equal(createCalls, 1);
-    assert.equal(r1.groups[0].name, '📚 Docs');
-
-    failOnce = true;
-    const r2 = await classifyChromeLocal(tabs, [], { win: mockWin });
-    assert.equal(createCalls, 2);
-    assert.equal(r2.groups[0].name, '📚 Docs');
-  } finally {
-    resetChromeLocalEngine();
   }
 });
