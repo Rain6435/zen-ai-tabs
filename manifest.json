@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Zen AI Tabs",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "BYOK AI tab grouping for Zen/Firefox. Sanitized, schema-validated, snapshot-backed undo.",
   "icons": {
     "48": "src/ui/icon.svg",
