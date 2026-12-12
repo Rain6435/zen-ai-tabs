@@ -56,6 +56,8 @@ Leave **Model** blank to use the default. Output from cloud providers is validat
 
 ## Privacy
 
+Full policy: [PRIVACY.md](PRIVACY.md).
+
 - Only `[ID | domain | title]` is sent to cloud providers. Full URLs, paths, query strings, and fragments are never sent.
 - Keys and OAuth tokens are stored locally only (`browser.storage.local` in the WebExtension; `extensions.zen-ai-tabs.*` in Zen prefs for the Sine mod).
 
