@@ -2,7 +2,7 @@
 
 BYOK AI tab grouping for **Zen Browser** (native Sine mod) and **Firefox 140+** (MV3 WebExtension), sharing one sanitized core and snapshot-backed undo.
 
-- **Bring your own AI**: Google Gemini, Anthropic Claude (API key or Pro/Max OAuth), OpenAI, or local on-device ML (`zero-shot-classification`). Requests go directly from your browser. No proxy, no telemetry.
+- **Bring your own AI**: Google Gemini, Anthropic Claude (API key or Pro/Max OAuth), OpenAI, or local on-device ML (Zen Sine mod only). Requests go directly from your browser. No proxy, no telemetry.
 - **Tidy ungrouped**: Groups ungrouped, unpinned tabs in the current workspace/window into named groups. Reuses existing groups (including single-tab additions).
 - **Undo**: Restores the previous layout (membership, pins, order, titles, colors, collapsed state). Keeps the last 10 snapshots.
 
@@ -22,7 +22,7 @@ The Sine mod (`theme.json`, `zen-ai-tabs.uc.mjs`, `zen/`) runs directly in Zen's
 **Install on Zen (via [Sine](https://github.com/CosmoCreeper/Sine)):**
 1. Open **Settings → Sine Mods**.
 2. Install this repository (`Rain6435/zen-ai-tabs`).
-3. Click the **Zen AI Tabs** toolbar button (or press `Ctrl+Shift+Y` / `Cmd+Shift+Y`), choose a mode & provider, and paste your key (or select **Local On-Device**).
+3. Click the **Zen AI Tabs** toolbar button (or press `Ctrl+Shift+Y` / `Cmd+Shift+Y`), choose a mode & provider, and paste your key (Sine mod: or select **Local On-Device**).
 
 ### 2. Firefox 140+ (Standard WebExtension)
 
@@ -50,7 +50,7 @@ Firefox and Zen only persist add-ons signed by Mozilla.
 | Claude (API key) | `claude-haiku-5-5` | `api.anthropic.com/v1/messages` | Forced single tool call (`temperature` omitted on Claude 5+) |
 | Claude (OAuth) | `claude-haiku-4-5-20251001` | `api.anthropic.com/v1/messages` | Paste `~/.claude/.credentials.json` or `sk-ant-oat…` token |
 | OpenAI | `gpt-6-luna` | `api.openai.com/v1/chat/completions` | Strict `json_schema` (`reasoning_effort: none` for `gpt-6-luna`) |
-| Local On-Device | `smart-tab-embedding` + `smart-tab-topic` (Sine) / `zero-shot-classification` (WebExt) | On-device (no network after download) | Sine mod auto-enables `browser.ml.enable` & clusters via embeddings; WebExtension requests `trialML` |
+| Local On-Device | `smart-tab-embedding` + `smart-tab-topic` (Sine mod only) | On-device (no network after download) | Sine mod auto-enables `browser.ml.enable` & clusters via embeddings |
 
 Leave **Model** blank to use the default. Output from cloud providers is validated before moving tabs: names are truncated to 18 characters, colors are restricted to the allowed set, tab IDs must belong to eligible tabs sent in the request, no tab appears twice, and new groups require at least 2 tabs (1 tab allowed when matching an existing group).
 
@@ -82,7 +82,6 @@ src/
   core/sanitize.js       URL stripping, title cleaning, eligibility filter
   core/tabManager.js     WebExtension capture, apply, snapshot ring, rollback
   adapters/aiProvider.js Gemini / Claude / OpenAI adapters + output validation
-  adapters/localFirefox.js  trialML adapter + shared local-ML grouping helpers
   ui/popup.{html,css,js} WebExtension popup UI
   ui/icon.svg            Extension icon
 tests/*.test.mjs         Unit tests (node --test)
@@ -94,7 +93,7 @@ scripts/package.sh       Validates JSON and builds dist/zen-ai-tabs.xpi
 
 - **Zen Browser WebExtension mode**: If you run the WebExtension directly in Zen instead of the Sine mod, `browser.tabGroups` has known Zen limitations (missing native `<tab-group>` collapse CSS/context menu and `ZenWindowSync` multi-window bugs unless paired with `Advanced-Tab-Groups`). The WebExtension filters out pinned Zen Folders so Undo won't crash on `zen-workspace-color`.
 - **Container & Workspace tabs**: The Sine mod scopes strictly to the active Zen workspace and supports container-bound workspaces (`cookieStoreId`), while excluding pinned tabs, Essentials, Glance previews, and Split Views.
-- **Local ML first run**: The Sine mod downloads `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` on first run via `EngineProcess.sys.mjs` (automatically enabling `browser.ml.enable`). The Firefox WebExtension uses `browser.trial.ml` (`zero-shot-classification`) and requires `browser.ml.enable` and `extensions.ml.enabled` to both be `true` in `about:config`.
+- **Local ML first run**: The Sine mod downloads `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` on first run via `EngineProcess.sys.mjs` (automatically enabling `browser.ml.enable`). The WebExtension has no local provider: Mozilla discontinued the `trialML` / `browser.trial.ml` API.
 
 ## License
 

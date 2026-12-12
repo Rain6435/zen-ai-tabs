@@ -40,9 +40,6 @@ async function refreshFields() {
   $('model').value = s.models?.[p] || '';
   $('model').placeholder = oauthOn ? DEFAULT_MODELS.claudeOauth : (DEFAULT_MODELS[p] || '');
   keyDirty = false;
-  const isLocal = p === 'local';
-  $('keyField').hidden = isLocal;
-  $('modelField').hidden = isLocal;
   $('oauthRow').hidden = !isClaude;
   $('oauthToggle').checked = oauthOn;
   const info = $('oauthInfo');
@@ -153,18 +150,6 @@ function setBusy(busy) {
 }
 
 $('tidy').addEventListener('click', async () => {
-  const selectedProvider = $('provider').value;
-  if (selectedProvider === 'local') {
-    // Must run first in the click's user gesture; optional permission gates browser.trial.ml visibility.
-    const granted = await browser.permissions.request({ permissions: ['trialML'] });
-    if (!granted) return setStatus('Permission trialML was not granted', 'err');
-    if (typeof browser.trial?.ml?.createEngine !== 'function') {
-      return setStatus(
-        'Firefox on-device AI not available. Set browser.ml.enable and extensions.ml.enabled to true in about:config, then restart.',
-        'err'
-      );
-    }
-  }
   setBusy(true);
   setStatus('Grouping tabs…', 'busy');
   try {

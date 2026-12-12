@@ -1,5 +1,4 @@
 import { callProvider, validateGroups, DEFAULT_MODELS } from './adapters/aiProvider.js';
-import { classifyLocal } from './adapters/localFirefox.js';
 import { toPromptLines } from './core/sanitize.js';
 import { withLock, captureSanitizedState, applyGroupDiff, rollbackLastState, listSnapshots } from './core/tabManager.js';
 
@@ -25,8 +24,7 @@ async function loadSettings() {
 
 async function tidy(windowId) {
   const { provider, apiKey, model } = await loadSettings();
-  const needsKey = provider !== 'local';
-  if (needsKey && (!apiKey || (typeof apiKey === 'object' && !apiKey.token))) {
+  if (!apiKey || (typeof apiKey === 'object' && !apiKey.token)) {
     throw new Error(`No API key set for ${provider}`);
   }
 
@@ -39,10 +37,7 @@ async function tidy(windowId) {
 
   const existingNames = state.existingGroups.map((g) => g.name);
   const allowed = new Set(state.tabs.map((t) => t.id));
-  const raw =
-    provider === 'local'
-      ? await classifyLocal(state.compressed, existingNames)
-      : await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
+  const raw = await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
   const t2 = performance.now();
   const { groups, dropped } = validateGroups(raw, allowed, existingNames);
 

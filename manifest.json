@@ -14,10 +14,12 @@
       "data_collection_permissions": {
         "required": ["browsingActivity"]
       }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
     }
   },
   "permissions": ["tabs", "tabGroups", "storage"],
-  "optional_permissions": ["trialML"],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
     "https://api.anthropic.com/*",
