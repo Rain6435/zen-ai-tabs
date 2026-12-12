@@ -9,7 +9,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "zen-ai-tabs@local.invalid",
+      "id": "zen-ai-tabs@rain6435.github.io",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": ["browsingActivity"]

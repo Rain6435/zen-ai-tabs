@@ -2,3 +2,23 @@ dist/
 node_modules/
 *.xpi
 .DS_Store
+Thumbs.db
+
+# Secrets and local credentials
+.env
+.env.*
+*.pem
+*.key
+.credentials.json
+credentials.json
+
+# Editors and AI tooling
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
+.claude/worktrees/
+
+# Logs
+*.log
+npm-debug.log*

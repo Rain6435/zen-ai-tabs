@@ -1,0 +1,33 @@
+{
+  "name": "zen-ai-tabs",
+  "version": "1.4.0",
+  "description": "BYOK AI tab grouping for Zen Browser (Sine mod) and Firefox 140+ (WebExtension)",
+  "license": "MIT",
+  "author": "Rain6435",
+  "homepage": "https://github.com/Rain6435/zen-ai-tabs#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rain6435/zen-ai-tabs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Rain6435/zen-ai-tabs/issues"
+  },
+  "keywords": [
+    "zen-browser",
+    "firefox",
+    "webextension",
+    "tabs",
+    "tab-groups",
+    "ai",
+    "sine-mod"
+  ],
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "bench": "node bench/bench.mjs",
+    "package": "./scripts/package.sh"
+  }
+}

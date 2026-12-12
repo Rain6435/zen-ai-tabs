@@ -62,13 +62,16 @@ Leave **Model** blank to use the default. Output from cloud providers is validat
 ## Benchmark & Tests
 
 ```sh
-node --test tests/*.test.mjs
+npm test                                          # node --test tests/*.test.mjs (Node 20+)
 node bench/bench.mjs <gemini|claude|openai> <API_KEY> [model] [runs]
 ```
+
+The benchmark makes real API calls and bills your key. Pass the key as an argument only in a trusted shell.
 
 ## Layout
 
 ```
+package.json             npm scripts (test, bench, package); no runtime dependencies
 manifest.json            MV3 WebExtension manifest (Firefox 140+)
 theme.json               Sine mod manifest (Zen Browser)
 preferences.json         Sine mod settings schema (Zen Settings)
@@ -95,6 +98,10 @@ scripts/package.sh       Validates JSON and builds dist/zen-ai-tabs.xpi
 - **Container & Workspace tabs**: The Sine mod scopes strictly to the active Zen workspace and supports container-bound workspaces (`cookieStoreId`), while excluding pinned tabs, Essentials, Glance previews, and Split Views.
 - **Local ML first run**: The Sine mod downloads `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` on first run via `EngineProcess.sys.mjs` (automatically enabling `browser.ml.enable`). The WebExtension has no local provider: Mozilla discontinued the `trialML` / `browser.trial.ml` API.
 
+## Contributing & Security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and PR guidelines, and [SECURITY.md](SECURITY.md) to report vulnerabilities privately.
+
 ## License
 
-No license specified yet.
+MIT. See [LICENSE](LICENSE).
