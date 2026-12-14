@@ -1,5 +1,12 @@
 # Zen AI Tabs
 
+<a href="https://zen-browser.app/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/heyitszenithyt/zen-browser-badges/main/dark/zen-badge-dark.svg" />
+    <img width="140" alt="Made for Zen Browser" src="https://raw.githubusercontent.com/heyitszenithyt/zen-browser-badges/main/light/zen-badge-light.svg" />
+  </picture>
+</a>
+
 BYOK AI tab grouping for **Zen Browser** (native Sine mod) and **Firefox 140+** (MV3 WebExtension), sharing one sanitized core and snapshot-backed undo.
 
 - **Bring your own AI**: Google Gemini, Anthropic Claude (API key or Pro/Max OAuth), OpenAI, or local on-device ML (Zen Sine mod only). Requests go directly from your browser. No proxy, no telemetry.
