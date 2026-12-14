@@ -1,18 +1,18 @@
 # Privacy Policy
 
-Last updated: 2026-12-12
+Last updated: 2026-12-14
 
 Zen AI Tabs is open source and runs entirely in your browser. The developer operates no server, collects no analytics or telemetry, and receives none of your data.
 
 ## What the extension processes
 
-When you click **Tidy ungrouped**, the extension reads the tabs in the current window (or the active Zen workspace) that are ungrouped and unpinned. For each tab it keeps only:
+When you click **Tidy ungrouped**, the extension reads the tabs in the current window (or the active Zen workspace) that are ungrouped and unpinned. For cloud providers, it keeps only:
 
 - a numeric tab ID used internally,
 - the domain name (for example `example.com`),
 - the page title, truncated to 80 characters.
 
-Full URLs, paths, query strings and fragments are discarded before anything leaves the browser.
+Full URLs, paths, query strings and fragments are discarded before anything is sent to a cloud provider. (In the Zen Sine mod's **Local On-Device** mode, readable URL path hints and short DOM text snippets from already-loaded tabs are also read locally in memory to improve grouping quality and never leave your device.)
 
 ## Where data goes
 
@@ -26,7 +26,7 @@ Data is sent only when you run a grouping and select a cloud provider. The reque
 
 Those providers process the data under their own terms, which you accept when you create your API key or account. Choose the provider accordingly.
 
-**Local On-Device** (Zen Sine mod only) runs inference on your machine. Tab data is not sent to any provider. The first run downloads the `smart-tab-embedding` and `smart-tab-topic` models from Hugging Face or Mozilla's model hub; those requests reveal only that a model is being downloaded, from your IP address, as with any web download.
+**Local On-Device** (Zen Sine mod only) runs inference on your machine. Tab data is not sent to any provider. The first run downloads the selected profile's models (`smart-tab-embedding` and `smart-tab-topic`, plus `Xenova/{bge-base-en-v1.5,gte-base,all-mpnet-base-v2}` in `max` mode or `{all-MiniLM-L6-v2,bge-small-en-v1.5}` in `balanced` mode, and `onnx-community/Qwen2.5-0.5B-Instruct` if `local-llm-critic` is enabled) from Hugging Face or Mozilla's model hub; those requests reveal only that a model is being downloaded, from your IP address, as with any web download.
 
 No data is sent when you use **Undo** or view the popup.
 
