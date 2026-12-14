@@ -1,34 +1,47 @@
 // Chrome-scope local AI pipeline for Zen Browser via EngineProcess.sys.mjs:
-//   1. Embed tabs + existing groups with an ensemble of small local embedders
-//      (Mozilla/smart-tab-embedding + all-MiniLM-L6-v2 + bge-small-en-v1.5; extras are optional).
-//   2. Fuse them: per-model cosine distances are z-normalised (batch stats blended with priors)
-//      and averaged, which is far more robust than any single model's raw cosine scale.
-//   3. Merge matching ungrouped tabs into existing groups by fused distance.
-//   4. Cluster remaining tabs with average-linkage agglomerative clustering on the fused distance,
-//      leaving generic app pages (Gmail, YouTube, ...) ungrouped.
-//   5. Name each new cluster using Mozilla/smart-tab-topic (text2text-generation)
+//   1. Embed tabs + existing groups (title + domain + sanitized URL hint + loaded-page snippet)
+//      using a configurable ensemble of local embedders:
+//      - max (default): smart-tab-embedding + bge-base-en-v1.5 + gte-base + all-mpnet-base-v2
+//      - balanced: smart-tab-embedding + all-MiniLM-L6-v2 + bge-small-en-v1.5
+//      - fast: smart-tab-embedding only
+//   2. Fuse per-model cosine distances via z-normalisation (batch stats blended with priors).
+//   3. Cluster non-generic tabs with average-linkage agglomerative clustering.
+//   4. Attach coherent clusters/strong singletons to existing Zen folders/groups.
+//   5. Optional Qwen2.5-0.5B-Instruct critic peels borderline outliers from loose clusters.
+//   6. Name each new cluster via Mozilla/smart-tab-topic (text2text-generation).
 import { COLORS, MAX_NAME, ProviderError } from '../src/adapters/aiProvider.js';
 import { extractDomainBase } from '../src/core/sanitize.js';
 
 export const DEFAULT_CLUSTER_DISTANCE = 0.85; // raw cosine distance (single-model helper)
-export const DEFAULT_CLUSTER_Z = -1.3; // fused z-distance cut for new clusters
+export const DEFAULT_CLUSTER_Z = -1.4; // fused z-distance cut for max-quality ensemble
 export const DEFAULT_EXISTING_Z = -1.5; // mean fused z-distance for a whole cluster to join an existing group
 export const DEFAULT_EXISTING_SINGLE_Z = -1.8; // stricter bar for a lone tab
 const EXISTING_MARGIN_Z = 0.1;
 const PRIOR_WEIGHT = 60; // pseudo-pairs given to the per-model prior distance stats
+const CRITIC_CHECK_Z = -0.95; // only ask the optional LLM critic about members looser than this
+const CRITIC_MAX_CALLS = 6;
 
 // Prior pairwise cosine-distance mean/std per model, measured on a labelled ~76-tab set.
 // They stabilise z-normalisation for small tab batches.
 export const EMBEDDING_MODELS = [
   { key: 'moz', modelId: 'Mozilla/smart-tab-embedding', required: true, prior: { mu: 0.94, sd: 0.106 } },
+  { key: 'bgeB', modelId: 'Xenova/bge-base-en-v1.5', dtype: 'q8', prior: { mu: 0.461, sd: 0.056 } },
+  { key: 'gteB', modelId: 'Xenova/gte-base', dtype: 'q8', prior: { mu: 0.287, sd: 0.034 } },
+  { key: 'mpnet', modelId: 'Xenova/all-mpnet-base-v2', dtype: 'q8', prior: { mu: 0.855, sd: 0.092 } },
   { key: 'mini', modelId: 'Xenova/all-MiniLM-L6-v2', dtype: 'q8', prior: { mu: 0.9, sd: 0.098 } },
   { key: 'bge', modelId: 'Xenova/bge-small-en-v1.5', dtype: 'q8', prior: { mu: 0.558, sd: 0.069 } },
 ];
-export const DEFAULT_EXTRA_MODELS = ['mini', 'bge'];
 
-const CREATE_ENGINE_TIMEOUT_MS = 90000;
+export const LOCAL_PROFILES = {
+  max: { extraModels: ['bgeB', 'gteB', 'mpnet'], clusterZ: -1.4, existingZ: -1.5 },
+  balanced: { extraModels: ['mini', 'bge'], clusterZ: -1.3, existingZ: -1.5 },
+  fast: { extraModels: [], clusterZ: -1.3, existingZ: -1.5 },
+};
+export const DEFAULT_EXTRA_MODELS = LOCAL_PROFILES.max.extraModels;
+
+const CREATE_ENGINE_TIMEOUT_MS = 120000;
 const RUN_ENGINE_TIMEOUT_MS = 60000;
-const MAX_EMBED_CHARS = 1000;
+const MAX_EMBED_CHARS = 500;
 const MAX_EMBED_CACHE = 500;
 const MAX_NEW_GROUPS = 12;
 
@@ -42,6 +55,8 @@ const STOPWORDS = new Set([
 const embedStates = new Map(); // model key -> { enginePromise, queue, cache, failed }
 let topicEnginePromise = null;
 let topicQueue = Promise.resolve();
+let criticEnginePromise = null;
+let criticQueue = Promise.resolve();
 
 function stateFor(key) {
   if (!embedStates.has(key)) {
@@ -54,6 +69,8 @@ export function resetChromeLocalEngine() {
   embedStates.clear();
   topicEnginePromise = null;
   topicQueue = Promise.resolve();
+  criticEnginePromise = null;
+  criticQueue = Promise.resolve();
 }
 
 function withTimeout(promise, ms, label) {
@@ -247,27 +264,33 @@ const GENERIC_WORDS = new Set([
   'inbox', 'home', 'homepage', 'login', 'signin', 'dashboard', 'calendar', 'untitled', 'document',
   'new', 'tab', 'feed', 'news', 'welcome', 'meeting', 'week', 'search', 'google', 'mail', 'gmail',
   'docs', 'drive', 'sheets', 'slides', 'com', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct',
-  'nov', 'dec', 'of',
+  'nov', 'dec', 'of', 'compose', 'archive', 'snooze', 'notifications', 'settings', 'account', 'profile',
 ]);
 
-// True for pages whose title says nothing beyond the site itself (Gmail, YouTube, Zoom, ...).
-// Such "app pages" don't belong to any topic, so they are left ungrouped.
+// True for pages whose title, URL path, and snippet say nothing beyond the site itself
+// (Gmail Inbox, YouTube homepage, Zoom launch, ...). Left ungrouped.
 export function isGenericTab(tab) {
   const title = String(tab?.title || '').toLowerCase().replace(/\(\d+\)/g, '');
+  const hint = String(tab?.urlHint || '').toLowerCase();
+  const snippet = String(tab?.snippet || '').toLowerCase();
   const domain = String(tab?.domain || '').toLowerCase();
   const domParts = domain.split('.').filter((p) => p.length >= 2);
   const base = extractDomainBase(domain);
-  const rest = title
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-    .filter(
-      (w) =>
-        !GENERIC_WORDS.has(w) &&
-        !/^\d+$/.test(w) &&
-        !domParts.includes(w) &&
-        !(base && (base.includes(w) || w.includes(base)))
-    );
-  return rest.length === 0;
+  const nonGeneric = (str) =>
+    str
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .filter(
+        (w) =>
+          !GENERIC_WORDS.has(w) &&
+          !/^\d+$/.test(w) &&
+          !domParts.includes(w) &&
+          !(base && (base.includes(w) || w.includes(base)))
+      );
+  if (nonGeneric(title).length > 0) return false;
+  if (nonGeneric(hint).length > 0) return false;
+  if (nonGeneric(snippet).length >= 6) return false;
+  return true;
 }
 
 // Per-model cosine-distance statistics (batch stats blended with the model's prior).
@@ -315,11 +338,12 @@ export function extractClusterKeywords(tabs, maxKeywords = 5, { minDocs = 2 } = 
   const counts = new Map();
   for (const t of tabs || []) {
     const seenInTab = new Set();
-    const titleTokens = String(t?.title || '')
+    const raw = [t?.title, t?.urlHint, String(t?.snippet || '').slice(0, 140)].filter(Boolean).join(' ');
+    const tokens = raw
       .toLowerCase()
       .split(/[^a-z0-9]+/)
       .filter((w) => w.length >= 3 && !STOPWORDS.has(w) && !/^\d+$/.test(w));
-    for (const tok of titleTokens) {
+    for (const tok of tokens) {
       if (!seenInTab.has(tok)) {
         seenInTab.add(tok);
         counts.set(tok, (counts.get(tok) || 0) + 1);
@@ -342,7 +366,14 @@ export function buildTopicPrompt(tabs) {
   const repTabs = (tabs || []).slice(0, 6);
   const keywords = extractClusterKeywords(repTabs, 5, { minDocs: 2 });
   const docs = repTabs
-    .map((t) => String(t?.title || t?.domain || '').replace(/\s+/g, ' ').trim())
+    .map((t) => {
+      const title = String(t?.title || '').replace(/\s+/g, ' ').trim();
+      const hint = String(t?.urlHint || '').replace(/\s+/g, ' ').trim();
+      if (hint && title.length < 24 && !title.toLowerCase().includes(hint.toLowerCase())) {
+        return title ? `${title} (${hint})` : hint;
+      }
+      return title || hint || String(t?.domain || '');
+    })
     .filter(Boolean);
   if (keywords.length) {
     return `Topic from keywords: ${keywords.join(', ')}. titles: \n${docs.join(' \n')}`;
@@ -479,6 +510,24 @@ function runSerializedEmbedding(win, model, req) {
   return next;
 }
 
+function getCriticEngine(win) {
+  if (!win?.ChromeUtils?.importESModule) {
+    throw new ProviderError('ChromeUtils.importESModule is unavailable outside browser chrome scope.');
+  }
+  if (!criticEnginePromise) {
+    criticEnginePromise = createEngineWithHubFallback(win, {
+      taskName: 'text-generation',
+      modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
+      engineId: 'zen-ai-tabs-critic',
+      dtype: 'q4',
+    }).catch((err) => {
+      criticEnginePromise = null;
+      throw err;
+    });
+  }
+  return criticEnginePromise;
+}
+
 function runSerializedTopic(win, req) {
   const exec = async () => {
     const engine = await getTopicEngine(win);
@@ -492,6 +541,107 @@ function runSerializedTopic(win, req) {
   });
   topicQueue = next.catch(() => {});
   return next;
+}
+
+function runSerializedCritic(win, req) {
+  const exec = async () => {
+    const engine = await getCriticEngine(win);
+    return withTimeout(engine.run(req), RUN_ENGINE_TIMEOUT_MS, 'Local LLM critic');
+  };
+  const next = criticQueue.then(exec, exec).catch(async (err) => {
+    if (!isRecoverableEngineError(err)) throw err;
+    criticEnginePromise = null;
+    const engine = await getCriticEngine(win);
+    return withTimeout(engine.run(req), RUN_ENGINE_TIMEOUT_MS, 'Local LLM critic');
+  });
+  criticQueue = next.catch(() => {});
+  return next;
+}
+
+function extractChatReply(res) {
+  const g = Array.isArray(res) ? res[0]?.generated_text : res?.generated_text;
+  if (Array.isArray(g)) return String(g[g.length - 1]?.content || '').trim();
+  return String(g || '').trim();
+}
+
+// Optional coherence check: inspects loose border members inside size>=3 clusters,
+// or loose 2-tab pairs, and asks Qwen2.5-0.5B YES/NO whether they share a topic.
+async function auditClustersWithCritic(win, clusters, embeddable, D, compressed) {
+  let calls = 0;
+  const audited = [];
+  for (const rawCluster of clusters) {
+    let cur = [...rawCluster];
+    if (cur.length === 2 && calls < CRITIC_MAX_CALLS && D[cur[0]][cur[1]] > CRITIC_CHECK_Z) {
+      const a = compressed[embeddable[cur[0]]];
+      const b = compressed[embeddable[cur[1]]];
+      const messages = [
+        { role: 'system', content: 'You audit browser tab groups. Reply strictly YES or NO.' },
+        {
+          role: 'user',
+          content: `Do these two tabs belong in the same specific topic group?\n- ${a.title} (${a.domain})\n- ${b.title} (${b.domain})`,
+        },
+      ];
+      calls++;
+      try {
+        const res = await runSerializedCritic(win, {
+          args: [messages],
+          options: { max_new_tokens: 4, do_sample: false },
+        });
+        if (/^no\b/i.test(extractChatReply(res))) continue;
+      } catch {
+        /* keep pair on critic failure */
+      }
+    }
+    if (cur.length >= 3 && calls < CRITIC_MAX_CALLS) {
+      let checksForCluster = 0;
+      while (cur.length >= 3 && checksForCluster < 2 && calls < CRITIC_MAX_CALLS) {
+        let worst = -1;
+        let worstMean = -Infinity;
+        for (const k of cur) {
+          const mean = cur.reduce((s, o) => s + (o === k ? 0 : D[k][o]), 0) / (cur.length - 1);
+          if (mean > worstMean) {
+            worstMean = mean;
+            worst = k;
+          }
+        }
+        if (worst < 0 || worstMean <= CRITIC_CHECK_Z) break;
+        const others = cur
+          .filter((k) => k !== worst)
+          .slice(0, 5)
+          .map((k) => {
+            const t = compressed[embeddable[k]];
+            return `- ${t.title} (${t.domain})`;
+          })
+          .join('\n');
+        const cand = compressed[embeddable[worst]];
+        const messages = [
+          { role: 'system', content: 'You audit browser tab groups. Reply strictly YES or NO.' },
+          {
+            role: 'user',
+            content: `Group tabs:\n${others}\nDoes this tab belong on the same topic?\n- ${cand.title} (${cand.domain})`,
+          },
+        ];
+        calls++;
+        checksForCluster++;
+        try {
+          const res = await runSerializedCritic(win, {
+            args: [messages],
+            options: { max_new_tokens: 4, do_sample: false },
+          });
+          const ans = extractChatReply(res);
+          if (/^no\b/i.test(ans)) {
+            cur = cur.filter((k) => k !== worst);
+            continue;
+          }
+        } catch {
+          break;
+        }
+        break;
+      }
+    }
+    if (cur.length >= 2) audited.push(cur);
+  }
+  return audited;
 }
 
 async function embedText(win, model, rawText) {
@@ -539,13 +689,24 @@ async function embedAll(win, models, texts) {
   return results.filter(Boolean);
 }
 
-function buildEmbedInput(t) {
+export function buildEmbedInput(t) {
   const title = String(t?.title || '').trim();
   const domain = String(t?.domain || '').trim();
+  let head = title || domain;
   if (domain && domain !== 'local' && title && !title.toLowerCase().includes(domain.toLowerCase())) {
-    return `${title} (${domain})`;
+    head = `${title} (${domain})`;
   }
-  return title || domain;
+  const lowHead = head.toLowerCase();
+  const hint = String(t?.urlHint || '').trim();
+  if (hint) {
+    const novel = hint.split(/\s+/).filter((w) => w && !lowHead.includes(w.toLowerCase()));
+    if (novel.length) head += ` - ${novel.join(' ')}`;
+  }
+  const snippet = String(t?.snippet || '').replace(/\s+/g, ' ').trim();
+  if (snippet && !lowHead.includes(snippet.toLowerCase().slice(0, 30))) {
+    head += `: ${snippet}`;
+  }
+  return head;
 }
 
 function normalizeExistingGroups(existingGroups = []) {
@@ -566,10 +727,12 @@ export async function classifyChromeLocal(
   existingGroups = [],
   {
     win = globalThis,
-    clusterZ = DEFAULT_CLUSTER_Z,
-    existingZ = DEFAULT_EXISTING_Z,
+    profile = 'max',
+    clusterZ,
+    existingZ,
     existingSingleZ = DEFAULT_EXISTING_SINGLE_Z,
-    extraModels = DEFAULT_EXTRA_MODELS,
+    extraModels,
+    llmCritic = false,
     onDebug = null,
   } = {}
 ) {
@@ -577,7 +740,12 @@ export async function classifyChromeLocal(
     return { groups: [] };
   }
 
-  const models = EMBEDDING_MODELS.filter((m) => m.required || extraModels.includes(m.key));
+  const prof = LOCAL_PROFILES[profile] || LOCAL_PROFILES.max;
+  const resolvedExtras = Array.isArray(extraModels) ? extraModels : prof.extraModels;
+  const resolvedClusterZ = Number.isFinite(clusterZ) ? clusterZ : prof.clusterZ;
+  const resolvedExistingZ = Number.isFinite(existingZ) ? existingZ : prof.existingZ;
+
+  const models = EMBEDDING_MODELS.filter((m) => m.required || resolvedExtras.includes(m.key));
   const normalizedExisting = normalizeExistingGroups(existingGroups);
 
   // One text list: tabs first, then (name + samples) for each existing group.
@@ -608,7 +776,7 @@ export async function classifyChromeLocal(
   for (let i = 0; i < nTabs; i++) if (hasVec(i) && !generic[i]) embeddable.push(i);
   const sub = spaces.map((s) => ({ ...s, vecs: embeddable.map((i) => s.vecs[i]) }));
   const D = fusedDistanceMatrix(sub, embeddable.length);
-  const allClusters = agglomerativeClusterMatrix(D, clusterZ);
+  const allClusters = agglomerativeClusterMatrix(D, resolvedClusterZ);
 
   // Phase 2: match clusters (and strong singletons) to existing groups. A cluster joins a group
   // only if, on average, its members sit close to the group's name + sample tabs.
@@ -643,7 +811,7 @@ export async function classifyChromeLocal(
     if (groupRanges.length) {
       const mean = groupRanges.map((_, g) => cluster.reduce((sum, k) => sum + ZG[k][g], 0) / cluster.length);
       const { best, bestZ, margin } = pickGroup(mean);
-      const limit = cluster.length >= 2 ? existingZ : existingSingleZ;
+      const limit = cluster.length >= 2 ? resolvedExistingZ : existingSingleZ;
       if (best >= 0 && bestZ <= limit && margin >= EXISTING_MARGIN_Z) {
         const name = groupRanges[best].name;
         if (!mergedByGroup.has(name)) mergedByGroup.set(name, []);
@@ -656,7 +824,10 @@ export async function classifyChromeLocal(
   if (typeof onDebug === 'function') {
     onDebug({ embeddable, clusters: allClusters, ZG, groups: groupRanges.map((g) => g.name) });
   }
-  const clusters = newClusters.sort((a, b) => b.length - a.length).slice(0, MAX_NEW_GROUPS);
+  let clusters = newClusters.sort((a, b) => b.length - a.length).slice(0, MAX_NEW_GROUPS);
+  if (llmCritic && clusters.length) {
+    clusters = await auditClustersWithCritic(win, clusters, embeddable, D, compressed);
+  }
 
   // Phase 3: name each new cluster via Mozilla/smart-tab-topic.
   const outByLower = new Map();

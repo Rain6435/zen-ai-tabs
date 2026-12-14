@@ -1,10 +1,11 @@
 // Zen AI Tabs — Sine mod entry point for chrome://browser/content/browser.xhtml.
 import { toPromptLines } from './src/core/sanitize.js';
 import { callProvider, validateGroups, DEFAULT_MODELS } from './src/adapters/aiProvider.js';
-import { classifyChromeLocal, resetChromeLocalEngine, DEFAULT_EXTRA_MODELS } from './zen/localChrome.mjs';
+import { classifyChromeLocal, resetChromeLocalEngine, LOCAL_PROFILES } from './zen/localChrome.mjs';
 import {
   withZenLock,
   captureZenState,
+  enrichZenState,
   applyZenGroupDiff,
   rollbackZenState,
   installWindowSyncPatch,
@@ -334,6 +335,9 @@ function waitForZenReady(timeoutMs = 15000) {
         const { mode, collapseNew, provider, apiKey, model } = loadRunConfig();
         const t0 = performance.now();
         const state = captureZenState(window, { mode });
+        if (provider === 'local') {
+          await enrichZenState(window, state);
+        }
         const t1 = performance.now();
 
         if (state.tabs.length === 0 || (state.tabs.length < 2 && state.existingGroups.length === 0)) {
@@ -342,11 +346,15 @@ function waitForZenReady(timeoutMs = 15000) {
 
         const existingNames = state.existingGroups.map((g) => g.name);
         const allowed = new Set(state.tabs.map((t) => t.id));
+        const rawProfile = getStrPref('local-profile', getBoolPref('local-extra-models', true) ? 'max' : 'fast');
+        const profile = LOCAL_PROFILES[rawProfile] ? rawProfile : 'max';
+        const llmCritic = getBoolPref('local-llm-critic', false);
         const raw =
           provider === 'local'
             ? await classifyChromeLocal(state.compressed, state.existingGroups, {
                 win: window,
-                extraModels: getBoolPref('local-extra-models', true) ? DEFAULT_EXTRA_MODELS : [],
+                profile,
+                llmCritic,
               })
             : await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
         const t2 = performance.now();

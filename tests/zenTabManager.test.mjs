@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   captureZenState,
+  enrichZenState,
   applyZenGroupDiff,
   rollbackZenState,
   installWindowSyncPatch,
@@ -300,4 +301,38 @@ test('groups mode anchors addTabGroup, patches ZenWindowSync safely, and uninsta
   assert.equal(installWindowSyncPatch(win1), true);
   assert.equal(uninstallWindowSyncPatch(win1), true);
   assert.equal(win1.gZenWindowSync.__zenAiTabsPatched, undefined);
+});
+
+test('enrichZenState extracts DOM snippets for loaded tabs and skips pending tabs', async () => {
+  const win = createZenWindowMock();
+  const loaded = makeTab(1, { url: 'https://tokio.rs/overview', label: 'Overview' });
+  loaded.linkedBrowser.browsingContext = {
+    currentWindowGlobal: {
+      getActor(name) {
+        assert.equal(name, 'PageExtractor');
+        return {
+          async getText() {
+            return { text: 'Overview - Tokio is an asynchronous runtime for the Rust programming language.' };
+          },
+        };
+      },
+    },
+  };
+  let touchedPending = false;
+  const pending = makeTab(2, { url: 'https://example.org/sleep', label: 'Sleeping Tab', attrs: [['pending', 'true']] });
+  pending.linkedBrowser.browsingContext = {
+    currentWindowGlobal: {
+      getActor() {
+        touchedPending = true;
+        return null;
+      },
+    },
+  };
+  win.gBrowser.tabs.push(loaded, pending);
+  const state = captureZenState(win, { mode: 'folders' });
+  await enrichZenState(win, state, { timeoutMs: 500 });
+
+  assert.equal(touchedPending, false);
+  assert.match(state.compressed[0].snippet, /^Tokio is an asynchronous runtime/);
+  assert.equal(state.compressed[1].snippet, undefined);
 });

@@ -38,11 +38,73 @@ export function cleanTitle(title, domain) {
   return t || domain;
 }
 
+const SAFE_SEARCH_PARAMS = new Set(['q', 'query', 'search_query', 'k', 'text', 'topic']);
+const SKIP_PATH_PARTS = new Set([
+  'www', 'en', 'us', 'uk', 'index', 'home', 'page', 'pages', 'post', 'posts', 'article',
+  'articles', 'p', 'd', 'u', 'v', 's', 'dp', 'gp', 'ref', 'comments', 'comment', 'status',
+  'wiki', 'blob', 'tree', 'main', 'master', 'latest', 'docs', 'doc', 'watch', 'channel',
+  'user', 'users', 'u0', 'mail', 'inbox', 'feed', 'explore', 'search',
+]);
+
+// Extracts readable topic keywords from a URL path and whitelisted search params,
+// stripping numeric IDs, hex hashes, UUIDs, and auth/tracking query parameters.
+export function extractUrlHint(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return '';
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    if (u.protocol === 'file:') {
+      const seg = decodeURIComponent(u.pathname || '').split('/').filter(Boolean).pop() || '';
+      return seg.replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[-_+]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    }
+    return '';
+  }
+
+  const tokens = [];
+  const seen = new Set();
+  const pushWord = (raw) => {
+    const w = raw.replace(/\.[a-z0-9]{1,5}$/i, '').trim();
+    const low = w.toLowerCase();
+    if (low.length < 2 || low.length > 32) return;
+    if (/^\d+$/.test(low)) return;
+    if (/^[0-9a-f]{8,}$/i.test(low)) return;
+    if (SKIP_PATH_PARTS.has(low)) return;
+    if (seen.has(low)) return;
+    seen.add(low);
+    tokens.push(w);
+  };
+
+  for (const key of SAFE_SEARCH_PARAMS) {
+    const val = u.searchParams.get(key);
+    if (val) {
+      for (const part of val.split(/[\s/+_-]+/)) pushWord(part);
+    }
+  }
+
+  let path = u.pathname || '/';
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    /* keep raw pathname */
+  }
+  for (const seg of path.split('/').filter(Boolean)) {
+    if (/^[0-9a-f-]{16,}$/i.test(seg)) continue;
+    const cleaned = seg.replace(/\.(html?|php|aspx?|jsp|md)$/i, '');
+    for (const part of cleaned.split(/[-_+]+/)) pushWord(part);
+  }
+
+  return tokens.join(' ').slice(0, 60).trim();
+}
+
 // Converts browser tab objects into the dense prompt representation: [ID | domain | title]
 export function compressTabs(tabs) {
   return tabs.map((t) => {
     const domain = cleanDomain(t.url);
-    return { id: t.id, domain, title: cleanTitle(t.title, domain) };
+    const urlHint = extractUrlHint(t.url);
+    return { id: t.id, domain, title: cleanTitle(t.title, domain), ...(urlHint ? { urlHint } : {}) };
   });
 }
 

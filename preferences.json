@@ -27,10 +27,31 @@
     "defaultValue": false
   },
   {
+    "type": "dropdown",
+    "label": "Local AI quality profile",
+    "property": "extensions.zen-ai-tabs.local-profile",
+    "defaultValue": "max",
+    "placeholder": false,
+    "options": [
+      {
+        "label": "Maximum quality (4-model 768-dim ensemble: smart-tab + bge-base + gte-base + mpnet, ~320 MB)",
+        "value": "max"
+      },
+      {
+        "label": "Balanced (3-model 384-dim ensemble: smart-tab + all-MiniLM-L6-v2 + bge-small, ~50 MB)",
+        "value": "balanced"
+      },
+      {
+        "label": "Fast (Mozilla smart-tab models only)",
+        "value": "fast"
+      }
+    ]
+  },
+  {
     "type": "checkbox",
-    "label": "Local AI: high-quality mode (also downloads all-MiniLM-L6-v2 and bge-small-en-v1.5 from Hugging Face, ~50 MB; much better grouping)",
-    "property": "extensions.zen-ai-tabs.local-extra-models",
-    "defaultValue": true
+    "label": "Local AI: use Qwen2.5-0.5B critic to peel borderline outliers (+~350 MB, slower on cold/loose clusters)",
+    "property": "extensions.zen-ai-tabs.local-llm-critic",
+    "defaultValue": false
   },
   {
     "type": "separator",

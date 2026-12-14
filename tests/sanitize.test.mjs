@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanDomain, cleanTitle, extractDomainBase, selectEligibleTabs } from '../src/core/sanitize.js';
+import { cleanDomain, cleanTitle, extractDomainBase, extractUrlHint, compressTabs, selectEligibleTabs } from '../src/core/sanitize.js';
 
 test('cleanDomain strips common prefixes and non-http protocols', () => {
   assert.equal(cleanDomain('https://www.github.com/foo/bar?x=1#y'), 'github.com');
@@ -23,6 +23,27 @@ test('cleanTitle keeps legitimate short suffixes and strips site affixes', () =>
   assert.equal(cleanTitle('Transformer (deep learning) - Wikipedia', 'en.wikipedia.org'), 'Transformer (deep learning)');
   assert.equal(cleanTitle('USB-C hub 7-in-1 - Amazon.co.uk', 'amazon.co.uk'), 'USB-C hub 7-in-1');
   assert.equal(cleanTitle('Post - Example', 'x.com'), 'Post - Example');
+});
+
+test('extractUrlHint pulls readable slugs and search queries while dropping IDs and secrets', () => {
+  assert.equal(
+    extractUrlHint('https://github.com/rust-lang/tokio/issues/42?token=secret123'),
+    'rust lang tokio issues'
+  );
+  assert.equal(
+    extractUrlHint('https://www.reddit.com/r/MechanicalKeyboards/comments/1abc9d/my_first_build/'),
+    'MechanicalKeyboards 1abc9d my first build'
+  );
+  assert.equal(
+    extractUrlHint('https://www.google.com/search?q=sourdough+starter&oq=secret&client=firefox'),
+    'sourdough starter'
+  );
+  assert.equal(
+    extractUrlHint('https://mail.google.com/mail/u/0/#inbox'),
+    ''
+  );
+  const compressed = compressTabs([{ id: 1, url: 'https://docs.rs/serde_json/latest/serde_json/', title: 'Overview' }]);
+  assert.equal(compressed[0].urlHint, 'serde json');
 });
 
 test('selectEligibleTabs includes container & private tabs by default and respects opt-out', () => {

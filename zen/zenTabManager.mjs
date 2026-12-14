@@ -163,6 +163,54 @@ export function captureZenState(win, { mode = 'folders' } = {}) {
   };
 }
 
+function cleanPageSnippet(rawText, title, maxChars = 220) {
+  let text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (title && text.toLowerCase().startsWith(title.toLowerCase())) {
+    text = text.slice(title.length).replace(/^[\s\-|–—:·•]+/, '').trim();
+  }
+  if (text.length < 15) return '';
+  if (text.length <= maxChars) return text;
+  const cut = text.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace >= 40 ? cut.slice(0, lastSpace) : cut).trim();
+}
+
+// Extracts short boilerplate-free DOM text from already-loaded tabs using Gecko's
+// built-in PageExtractor actor under a strict time budget. Discarded/pending tabs are untouched.
+export async function enrichZenState(win, state, { timeoutMs = 600, maxTabs = 80, maxSnippetChars = 220 } = {}) {
+  if (!state?.compressed?.length || !state?.tabById) return state;
+  const tasks = [];
+  for (const item of state.compressed.slice(0, maxTabs)) {
+    const tab = state.tabById.get(item.id);
+    if (!tab || tab.isConnected === false || tab.hasAttribute?.('pending')) continue;
+    const browser = tab.linkedBrowser || tab._linkedBrowser || win?.gBrowser?.getBrowserForTab?.(tab);
+    const wg = browser?.browsingContext?.currentWindowGlobal;
+    const spec = browser?.currentURI?.spec || '';
+    if (!wg?.getActor || !/^https?:/i.test(spec)) continue;
+    tasks.push(
+      Promise.resolve()
+        .then(async () => {
+          const actor = wg.getActor('PageExtractor');
+          const res = await actor?.getText?.({ removeBoilerplate: true });
+          const snippet = cleanPageSnippet(res?.text, item.title, maxSnippetChars);
+          if (snippet) item.snippet = snippet;
+        })
+        .catch(() => {})
+    );
+  }
+  if (!tasks.length) return state;
+  let timer;
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  return state;
+}
+
 // Replaces ZenWindowSync's plain-group create handler so other windows never call addTabGroup([]).
 export function installWindowSyncPatch(win) {
   const sync = win?.gZenWindowSync;

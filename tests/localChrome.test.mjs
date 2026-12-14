@@ -161,7 +161,7 @@ test('classifyChromeLocal runs smart-tab-embedding + smart-tab-topic, merges exi
   }
 });
 
-import { agglomerativeClusterMatrix, isGenericTab, fusedDistanceMatrix } from '../zen/localChrome.mjs';
+import { agglomerativeClusterMatrix, isGenericTab, fusedDistanceMatrix, buildEmbedInput } from '../zen/localChrome.mjs';
 
 test('agglomerativeClusterMatrix cuts on a precomputed distance matrix', () => {
   const D = [
@@ -174,12 +174,34 @@ test('agglomerativeClusterMatrix cuts on a precomputed distance matrix', () => {
   assert.deepEqual(out.sort((a, b) => a[0] - b[0]), [[0, 1], [2, 3]]);
 });
 
-test('isGenericTab flags app pages but not topical pages', () => {
+test('isGenericTab flags app pages but spares tabs with urlHint or snippet context', () => {
   assert.equal(isGenericTab({ title: 'Gmail - Inbox (12)', domain: 'mail.google.com' }), true);
+  assert.equal(
+    isGenericTab({ title: 'Inbox (12)', domain: '127.0.0.1', snippet: 'Compose Archive Snooze' }),
+    true
+  );
   assert.equal(isGenericTab({ title: 'YouTube', domain: 'youtube.com' }), true);
   assert.equal(isGenericTab({ title: 'Netflix', domain: 'netflix.com' }), true);
+  assert.equal(isGenericTab({ title: 'Overview', domain: 'github.com', urlHint: 'rust lang tokio' }), false);
+  assert.equal(
+    isGenericTab({ title: 'Home', domain: 'example.com', snippet: 'Async runtime for systems programming in Rust' }),
+    false
+  );
   assert.equal(isGenericTab({ title: 'Rust ownership explained', domain: 'doc.rust-lang.org' }), false);
   assert.equal(isGenericTab({ title: 'Weather: Montreal, QC', domain: 'weather.com' }), false);
+});
+
+test('buildEmbedInput enriches title with novel urlHint tokens and snippet', () => {
+  assert.equal(buildEmbedInput({ title: 'Tokio runtime', domain: 'docs.rs' }), 'Tokio runtime (docs.rs)');
+  assert.equal(
+    buildEmbedInput({
+      title: 'Overview',
+      domain: 'github.com',
+      urlHint: 'github tokio async runtime',
+      snippet: 'Asynchronous IO for Rust applications',
+    }),
+    'Overview (github.com) - tokio async runtime: Asynchronous IO for Rust applications'
+  );
 });
 
 test('fusedDistanceMatrix averages z-distances and tolerates missing vectors', () => {
@@ -190,4 +212,58 @@ test('fusedDistanceMatrix averages z-distances and tolerates missing vectors', (
   const D = fusedDistanceMatrix(spaces, 3);
   assert.ok(D[0][1] < D[0][2]);
   assert.equal(D[0][1], D[1][0]);
+});
+
+test('classifyChromeLocal invokes optional Qwen critic to peel borderline outliers', async () => {
+  resetChromeLocalEngine();
+  let criticCalls = 0;
+  const vecMap = (t) => {
+    const s = t.toLowerCase();
+    if (s.includes('tokio')) return [1, 0, 0];
+    if (s.includes('ownership')) return [0.99, 0.05, 0];
+    if (s.includes('banana')) return [0.16, 0.98, 0];
+    return [0, 0, 1];
+  };
+  const mockWin = {
+    Services: { prefs: { getBoolPref: () => true, setBoolPref: () => {} } },
+    ChromeUtils: {
+      importESModule: () => ({
+        async createEngine(opts) {
+          if (opts.taskName === 'feature-extraction') {
+            return { async run(req) { return { data: new Float32Array(vecMap(req.args[0][0])), dims: [1, 3] }; } };
+          }
+          if (opts.taskName === 'text2text-generation') {
+            return { async run() { return [{ generated_text: 'Rust' }]; } };
+          }
+          if (opts.taskName === 'text-generation') {
+            return {
+              async run(req) {
+                criticCalls++;
+                const u = req.args[0][1].content;
+                return [{ generated_text: [{ role: 'assistant', content: u.includes('Banana') ? 'NO' : 'YES' }] }];
+              },
+            };
+          }
+          throw new Error('Unexpected task ' + opts.taskName);
+        },
+      }),
+    },
+  };
+  try {
+    const res = await classifyChromeLocal(
+      [
+        { id: 1, domain: 'tokio.rs', title: 'Tokio async tutorial' },
+        { id: 2, domain: 'doc.rust-lang.org', title: 'Rust ownership guide' },
+        { id: 3, domain: 'recipes.com', title: 'Banana bread recipe' },
+        { id: 4, domain: 'weather.com', title: 'Local forecast' },
+      ],
+      [],
+      { win: mockWin, profile: 'fast', clusterZ: -0.5, llmCritic: true }
+    );
+    assert.ok(criticCalls >= 1);
+    assert.equal(res.groups.length, 1);
+    assert.deepEqual(res.groups[0].tabIds.sort(), [1, 2]);
+  } finally {
+    resetChromeLocalEngine();
+  }
 });
