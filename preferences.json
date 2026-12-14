@@ -27,6 +27,12 @@
     "defaultValue": false
   },
   {
+    "type": "checkbox",
+    "label": "Local AI: high-quality mode (also downloads all-MiniLM-L6-v2 and bge-small-en-v1.5 from Hugging Face, ~50 MB; much better grouping)",
+    "property": "extensions.zen-ai-tabs.local-extra-models",
+    "defaultValue": true
+  },
+  {
     "type": "separator",
     "label": "AI Provider"
   },

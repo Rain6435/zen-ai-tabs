@@ -1,7 +1,7 @@
 // Zen AI Tabs — Sine mod entry point for chrome://browser/content/browser.xhtml.
 import { toPromptLines } from './src/core/sanitize.js';
 import { callProvider, validateGroups, DEFAULT_MODELS } from './src/adapters/aiProvider.js';
-import { classifyChromeLocal, resetChromeLocalEngine } from './zen/localChrome.mjs';
+import { classifyChromeLocal, resetChromeLocalEngine, DEFAULT_EXTRA_MODELS } from './zen/localChrome.mjs';
 import {
   withZenLock,
   captureZenState,
@@ -344,7 +344,10 @@ function waitForZenReady(timeoutMs = 15000) {
         const allowed = new Set(state.tabs.map((t) => t.id));
         const raw =
           provider === 'local'
-            ? await classifyChromeLocal(state.compressed, state.existingGroups, { win: window })
+            ? await classifyChromeLocal(state.compressed, state.existingGroups, {
+                win: window,
+                extraModels: getBoolPref('local-extra-models', true) ? DEFAULT_EXTRA_MODELS : [],
+              })
             : await callProvider(provider, state.compressed, apiKey, model, state.existingGroups);
         const t2 = performance.now();
 

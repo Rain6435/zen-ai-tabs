@@ -50,7 +50,7 @@ Firefox and Zen only persist add-ons signed by Mozilla.
 | Claude (API key) | `claude-haiku-5-5` | `api.anthropic.com/v1/messages` | Forced single tool call (`temperature` omitted on Claude 5+) |
 | Claude (OAuth) | `claude-haiku-4-5-20251001` | `api.anthropic.com/v1/messages` | Paste `~/.claude/.credentials.json` or `sk-ant-oat…` token |
 | OpenAI | `gpt-6-luna` | `api.openai.com/v1/chat/completions` | Strict `json_schema` (`reasoning_effort: none` for `gpt-6-luna`) |
-| Local On-Device | `smart-tab-embedding` + `smart-tab-topic` (Sine mod only) | On-device (no network after download) | Sine mod auto-enables `browser.ml.enable` & clusters via embeddings |
+| Local On-Device | Ensemble of `smart-tab-embedding` + `all-MiniLM-L6-v2` + `bge-small-en-v1.5` (z-fused distances), `smart-tab-topic` for names (Sine mod only) | On-device (no network after download) | Sine mod auto-enables `browser.ml.enable` & clusters via embeddings |
 
 Leave **Model** blank to use the default. Output from cloud providers is validated before moving tabs: names are truncated to 18 characters, colors are restricted to the allowed set, tab IDs must belong to eligible tabs sent in the request, no tab appears twice, and new groups require at least 2 tabs (1 tab allowed when matching an existing group).
 
@@ -98,7 +98,7 @@ scripts/package.sh       Validates JSON and builds dist/zen-ai-tabs.xpi
 
 - **Zen Browser WebExtension mode**: If you run the WebExtension directly in Zen instead of the Sine mod, `browser.tabGroups` has known Zen limitations (missing native `<tab-group>` collapse CSS/context menu and `ZenWindowSync` multi-window bugs unless paired with `Advanced-Tab-Groups`). The WebExtension filters out pinned Zen Folders so Undo won't crash on `zen-workspace-color`.
 - **Container & Workspace tabs**: The Sine mod scopes strictly to the active Zen workspace and supports container-bound workspaces (`cookieStoreId`), while excluding pinned tabs, Essentials, Glance previews, and Split Views.
-- **Local ML first run**: The Sine mod downloads `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` on first run via `EngineProcess.sys.mjs` (automatically enabling `browser.ml.enable`). The WebExtension has no local provider: Mozilla discontinued the `trialML` / `browser.trial.ml` API.
+- **Local ML first run**: The Sine mod downloads `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` on first run, plus (in the default high-quality mode, toggle `local-extra-models`) `Xenova/all-MiniLM-L6-v2` and `Xenova/bge-small-en-v1.5` from Hugging Face (~50 MB). If an extra model fails to load, it is skipped and grouping falls back to the remaining models via `EngineProcess.sys.mjs` (automatically enabling `browser.ml.enable`). The WebExtension has no local provider: Mozilla discontinued the `trialML` / `browser.trial.ml` API.
 
 ## Contributing & Security
 

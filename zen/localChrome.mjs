@@ -1,20 +1,36 @@
 // Chrome-scope local AI pipeline for Zen Browser via EngineProcess.sys.mjs:
-//   1. Embed tabs + existing groups with Mozilla/smart-tab-embedding (feature-extraction)
-//   2. Merge matching ungrouped tabs into existing groups by cosine similarity
-//   3. Cluster remaining tabs with Lance-Williams average-linkage agglomerative cosine clustering
-//   4. Name each new cluster using Mozilla/smart-tab-topic (text2text-generation)
+//   1. Embed tabs + existing groups with an ensemble of small local embedders
+//      (Mozilla/smart-tab-embedding + all-MiniLM-L6-v2 + bge-small-en-v1.5; extras are optional).
+//   2. Fuse them: per-model cosine distances are z-normalised (batch stats blended with priors)
+//      and averaged, which is far more robust than any single model's raw cosine scale.
+//   3. Merge matching ungrouped tabs into existing groups by fused distance.
+//   4. Cluster remaining tabs with average-linkage agglomerative clustering on the fused distance,
+//      leaving generic app pages (Gmail, YouTube, ...) ungrouped.
+//   5. Name each new cluster using Mozilla/smart-tab-topic (text2text-generation)
 import { COLORS, MAX_NAME, ProviderError } from '../src/adapters/aiProvider.js';
 import { extractDomainBase } from '../src/core/sanitize.js';
 
-export const DEFAULT_CLUSTER_DISTANCE = 0.85;
-export const DEFAULT_EXISTING_SIMILARITY = 0.22;
+export const DEFAULT_CLUSTER_DISTANCE = 0.85; // raw cosine distance (single-model helper)
+export const DEFAULT_CLUSTER_Z = -1.3; // fused z-distance cut for new clusters
+export const DEFAULT_EXISTING_Z = -1.5; // mean fused z-distance for a whole cluster to join an existing group
+export const DEFAULT_EXISTING_SINGLE_Z = -1.8; // stricter bar for a lone tab
+const EXISTING_MARGIN_Z = 0.1;
+const PRIOR_WEIGHT = 60; // pseudo-pairs given to the per-model prior distance stats
+
+// Prior pairwise cosine-distance mean/std per model, measured on a labelled ~76-tab set.
+// They stabilise z-normalisation for small tab batches.
+export const EMBEDDING_MODELS = [
+  { key: 'moz', modelId: 'Mozilla/smart-tab-embedding', required: true, prior: { mu: 0.94, sd: 0.106 } },
+  { key: 'mini', modelId: 'Xenova/all-MiniLM-L6-v2', dtype: 'q8', prior: { mu: 0.9, sd: 0.098 } },
+  { key: 'bge', modelId: 'Xenova/bge-small-en-v1.5', dtype: 'q8', prior: { mu: 0.558, sd: 0.069 } },
+];
+export const DEFAULT_EXTRA_MODELS = ['mini', 'bge'];
 
 const CREATE_ENGINE_TIMEOUT_MS = 90000;
 const RUN_ENGINE_TIMEOUT_MS = 60000;
 const MAX_EMBED_CHARS = 1000;
 const MAX_EMBED_CACHE = 500;
-const MAX_NEW_GROUPS = 8;
-const EXISTING_MARGIN = 0.04;
+const MAX_NEW_GROUPS = 12;
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'how', 'from', 'that', 'this', 'your', 'you', 'are', 'was', 'were',
@@ -23,18 +39,21 @@ const STOPWORDS = new Set([
   'https', 'html', 'php', 'jsp', 'asp', 'page', 'home', 'index', 'welcome', 'login', 'sign', 'app',
 ]);
 
-let embeddingEnginePromise = null;
+const embedStates = new Map(); // model key -> { enginePromise, queue, cache, failed }
 let topicEnginePromise = null;
-let embeddingQueue = Promise.resolve();
 let topicQueue = Promise.resolve();
-const embedCache = new Map();
+
+function stateFor(key) {
+  if (!embedStates.has(key)) {
+    embedStates.set(key, { enginePromise: null, queue: Promise.resolve(), cache: new Map(), failed: false });
+  }
+  return embedStates.get(key);
+}
 
 export function resetChromeLocalEngine() {
-  embeddingEnginePromise = null;
+  embedStates.clear();
   topicEnginePromise = null;
-  embeddingQueue = Promise.resolve();
   topicQueue = Promise.resolve();
-  embedCache.clear();
 }
 
 function withTimeout(promise, ms, label) {
@@ -189,6 +208,109 @@ export function agglomerativeClusterCosine(vectors, distanceThreshold = DEFAULT_
   return [...active].map((id) => members[id]);
 }
 
+// Average-linkage agglomerative clustering over a precomputed distance matrix.
+export function agglomerativeClusterMatrix(D0, threshold) {
+  const n = D0.length;
+  if (n === 0) return [];
+  const D = D0.map((r) => r.slice());
+  const members = D.map((_, i) => [i]);
+  const active = new Set(D.map((_, i) => i));
+  const size = new Array(n).fill(1);
+  while (active.size > 1) {
+    const act = [...active];
+    let mi = -1;
+    let mj = -1;
+    let md = Infinity;
+    for (let a = 0; a < act.length; a++) {
+      for (let b = a + 1; b < act.length; b++) {
+        const d = D[act[a]][act[b]];
+        if (d < md) {
+          md = d;
+          mi = act[a];
+          mj = act[b];
+        }
+      }
+    }
+    if (mi === -1 || md > threshold) break;
+    for (const m of active) {
+      if (m === mi || m === mj) continue;
+      D[mi][m] = D[m][mi] = (size[mi] * D[mi][m] + size[mj] * D[mj][m]) / (size[mi] + size[mj]);
+    }
+    members[mi].push(...members[mj]);
+    size[mi] += size[mj];
+    active.delete(mj);
+  }
+  return [...active].map((id) => members[id]);
+}
+
+const GENERIC_WORDS = new Set([
+  'inbox', 'home', 'homepage', 'login', 'signin', 'dashboard', 'calendar', 'untitled', 'document',
+  'new', 'tab', 'feed', 'news', 'welcome', 'meeting', 'week', 'search', 'google', 'mail', 'gmail',
+  'docs', 'drive', 'sheets', 'slides', 'com', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct',
+  'nov', 'dec', 'of',
+]);
+
+// True for pages whose title says nothing beyond the site itself (Gmail, YouTube, Zoom, ...).
+// Such "app pages" don't belong to any topic, so they are left ungrouped.
+export function isGenericTab(tab) {
+  const title = String(tab?.title || '').toLowerCase().replace(/\(\d+\)/g, '');
+  const domain = String(tab?.domain || '').toLowerCase();
+  const domParts = domain.split('.').filter((p) => p.length >= 2);
+  const base = extractDomainBase(domain);
+  const rest = title
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .filter(
+      (w) =>
+        !GENERIC_WORDS.has(w) &&
+        !/^\d+$/.test(w) &&
+        !domParts.includes(w) &&
+        !(base && (base.includes(w) || w.includes(base)))
+    );
+  return rest.length === 0;
+}
+
+// Per-model cosine-distance statistics (batch stats blended with the model's prior).
+function distanceStats(vecs, prior) {
+  const xs = [];
+  for (let i = 0; i < vecs.length; i++) {
+    if (!vecs[i]) continue;
+    for (let j = i + 1; j < vecs.length; j++) {
+      if (vecs[j]) xs.push(1 - cosineSimilarity(vecs[i], vecs[j]));
+    }
+  }
+  if (!xs.length) return { ...prior };
+  const mu = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mu) ** 2, 0) / xs.length) || prior.sd;
+  const w = xs.length / (xs.length + PRIOR_WEIGHT);
+  return { mu: w * mu + (1 - w) * prior.mu, sd: w * sd + (1 - w) * prior.sd };
+}
+
+// spaces: [{ vecs: (number[]|null)[], mu, sd }] -> fused z-distance between rows i and j.
+function fusedZ(spaces, i, j, spacesB = spaces) {
+  let sum = 0;
+  let cnt = 0;
+  for (let k = 0; k < spaces.length; k++) {
+    const a = spaces[k].vecs[i];
+    const b = spacesB[k].vecs[j];
+    if (!a || !b) continue;
+    sum += ((1 - cosineSimilarity(a, b)) - spaces[k].mu) / spaces[k].sd;
+    cnt++;
+  }
+  return cnt ? sum / cnt : Infinity;
+}
+
+export function fusedDistanceMatrix(spaces, n) {
+  const D = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const z = fusedZ(spaces, i, j);
+      D[i][j] = D[j][i] = Number.isFinite(z) ? z : 99;
+    }
+  }
+  return D;
+}
+
 export function extractClusterKeywords(tabs, maxKeywords = 5, { minDocs = 2 } = {}) {
   const counts = new Map();
   for (const t of tabs || []) {
@@ -278,7 +400,11 @@ export function cleanTopicLabel(rawText, fallbackTabs = []) {
     label = toTitleCase(label);
   }
 
-  return [...label].slice(0, MAX_NAME).join('').trim();
+  const chars = [...label];
+  if (chars.length <= MAX_NAME) return label;
+  const cut = chars.slice(0, MAX_NAME).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace >= 4 ? cut.slice(0, lastSpace) : cut).trim();
 }
 
 async function createEngineWithHubFallback(win, opts, hubs = ['huggingface', 'mozilla']) {
@@ -301,21 +427,23 @@ async function createEngineWithHubFallback(win, opts, hubs = ['huggingface', 'mo
   throw lastErr || new ProviderError(`Failed to initialize ML engine ${opts.modelId}`);
 }
 
-function getEmbeddingEngine(win) {
+function getEmbeddingEngine(win, model) {
   if (!win?.ChromeUtils?.importESModule) {
     throw new ProviderError('ChromeUtils.importESModule is unavailable outside browser chrome scope.');
   }
-  if (!embeddingEnginePromise) {
-    embeddingEnginePromise = createEngineWithHubFallback(win, {
+  const st = stateFor(model.key);
+  if (!st.enginePromise) {
+    st.enginePromise = createEngineWithHubFallback(win, {
       taskName: 'feature-extraction',
-      modelId: 'Mozilla/smart-tab-embedding',
-      engineId: 'zen-ai-tabs-embedding',
+      modelId: model.modelId,
+      engineId: `zen-ai-tabs-embedding-${model.key}`,
+      ...(model.dtype ? { dtype: model.dtype } : {}),
     }).catch((err) => {
-      embeddingEnginePromise = null;
+      st.enginePromise = null;
       throw err;
     });
   }
-  return embeddingEnginePromise;
+  return st.enginePromise;
 }
 
 function getTopicEngine(win) {
@@ -336,18 +464,18 @@ function getTopicEngine(win) {
   return topicEnginePromise;
 }
 
-function runSerializedEmbedding(win, req) {
-  const exec = async () => {
-    const engine = await getEmbeddingEngine(win);
-    return withTimeout(engine.run(req), RUN_ENGINE_TIMEOUT_MS, 'Local embedding inference');
+function runSerializedEmbedding(win, model, req) {
+  const st = stateFor(model.key);
+  const run = async () => {
+    const engine = await getEmbeddingEngine(win, model);
+    return withTimeout(engine.run(req), RUN_ENGINE_TIMEOUT_MS, `Local embedding inference (${model.key})`);
   };
-  const next = embeddingQueue.then(exec, exec).catch(async (err) => {
+  const next = st.queue.then(run, run).catch(async (err) => {
     if (!isRecoverableEngineError(err)) throw err;
-    embeddingEnginePromise = null;
-    const engine = await getEmbeddingEngine(win);
-    return withTimeout(engine.run(req), RUN_ENGINE_TIMEOUT_MS, 'Local embedding inference');
+    st.enginePromise = null;
+    return run();
   });
-  embeddingQueue = next.catch(() => {});
+  st.queue = next.catch(() => {});
   return next;
 }
 
@@ -366,28 +494,49 @@ function runSerializedTopic(win, req) {
   return next;
 }
 
-async function embedText(win, rawText) {
+async function embedText(win, model, rawText) {
   const text = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, MAX_EMBED_CHARS);
   if (!text) return null;
-  if (embedCache.has(text)) {
-    const hit = embedCache.get(text);
-    embedCache.delete(text);
-    embedCache.set(text, hit);
+  const cache = stateFor(model.key).cache;
+  if (cache.has(text)) {
+    const hit = cache.get(text);
+    cache.delete(text);
+    cache.set(text, hit);
     return hit;
   }
-  const res = await runSerializedEmbedding(win, {
+  const res = await runSerializedEmbedding(win, model, {
     args: [[text]],
     options: { pooling: 'mean', normalize: true },
   });
   const vec = poolEmbedding(res);
   if (vec) {
-    if (embedCache.size >= MAX_EMBED_CACHE) {
-      const oldest = embedCache.keys().next().value;
-      if (oldest !== undefined) embedCache.delete(oldest);
+    if (cache.size >= MAX_EMBED_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
     }
-    embedCache.set(text, vec);
+    cache.set(text, vec);
   }
   return vec;
+}
+
+// Embed texts with every model in parallel. Optional models that fail are dropped for this run.
+async function embedAll(win, models, texts) {
+  const results = await Promise.all(
+    models.map(async (model) => {
+      const st = stateFor(model.key);
+      if (st.failed && !model.required) return null;
+      try {
+        const vecs = [];
+        for (const t of texts) vecs.push(await embedText(win, model, t));
+        return { model, vecs };
+      } catch (err) {
+        if (model.required) throw err;
+        st.failed = true;
+        return null;
+      }
+    })
+  );
+  return results.filter(Boolean);
 }
 
 function buildEmbedInput(t) {
@@ -412,97 +561,104 @@ function normalizeExistingGroups(existingGroups = []) {
   return out;
 }
 
-function computeCentroid(vectors) {
-  if (!vectors.length) return null;
-  const dim = vectors[0].length;
-  const sum = new Array(dim).fill(0);
-  for (const v of vectors) {
-    for (let i = 0; i < dim; i++) sum[i] += v[i];
-  }
-  return l2Normalize(sum);
-}
-
 export async function classifyChromeLocal(
   compressed,
   existingGroups = [],
   {
     win = globalThis,
-    clusterDistance = DEFAULT_CLUSTER_DISTANCE,
-    existingSimilarity = DEFAULT_EXISTING_SIMILARITY,
+    clusterZ = DEFAULT_CLUSTER_Z,
+    existingZ = DEFAULT_EXISTING_Z,
+    existingSingleZ = DEFAULT_EXISTING_SINGLE_Z,
+    extraModels = DEFAULT_EXTRA_MODELS,
+    onDebug = null,
   } = {}
 ) {
   if (!Array.isArray(compressed) || compressed.length === 0) {
     return { groups: [] };
   }
 
+  const models = EMBEDDING_MODELS.filter((m) => m.required || extraModels.includes(m.key));
   const normalizedExisting = normalizeExistingGroups(existingGroups);
 
-  // Embed all eligible tabs sequentially through the serialized runner.
-  const tabEntries = [];
-  for (const t of compressed) {
-    const vec = await embedText(win, buildEmbedInput(t));
-    tabEntries.push({ tab: t, vec });
+  // One text list: tabs first, then (name + samples) for each existing group.
+  const tabTexts = compressed.map((t) => buildEmbedInput(t));
+  const groupTexts = [];
+  const groupRanges = [];
+  for (const g of normalizedExisting) {
+    const start = groupTexts.length;
+    groupTexts.push(g.name, ...g.sampleTitles);
+    groupRanges.push({ name: g.name, start, end: groupTexts.length });
   }
+  const embedded = await embedAll(win, models, [...tabTexts, ...groupTexts]);
+  const nTabs = compressed.length;
 
-  const mergedByGroup = new Map(); // groupName -> number[]
-  const remaining = [];
+  const spaces = embedded.map(({ model, vecs }) => {
+    const tabVecs = vecs.slice(0, nTabs);
+    return { key: model.key, vecs: tabVecs, groupVecs: vecs.slice(nTabs), ...distanceStats(tabVecs, model.prior) };
+  });
+  const mozSpace = spaces.find((s) => s.key === 'moz');
+  const hasVec = (i) => !!mozSpace?.vecs[i];
+  const generic = compressed.map((t) => isGenericTab(t));
+  const gspaces = spaces.map((s) => ({ ...s, vecs: s.groupVecs }));
 
-  // Phase 1: Match tabs into existing groups using group name + sample member tabs.
-  if (normalizedExisting.length > 0) {
-    const existingVectors = [];
-    for (const g of normalizedExisting) {
-      const vecs = [];
-      for (const text of [g.name, ...g.sampleTitles]) {
-        const v = await embedText(win, text);
-        if (v) vecs.push(v);
+  const mergedByGroup = new Map(); // groupName -> tab ids
+
+  // Phase 1: cluster every non-generic tab on the fused distance. Generic app pages stay out.
+  const embeddable = [];
+  for (let i = 0; i < nTabs; i++) if (hasVec(i) && !generic[i]) embeddable.push(i);
+  const sub = spaces.map((s) => ({ ...s, vecs: embeddable.map((i) => s.vecs[i]) }));
+  const D = fusedDistanceMatrix(sub, embeddable.length);
+  const allClusters = agglomerativeClusterMatrix(D, clusterZ);
+
+  // Phase 2: match clusters (and strong singletons) to existing groups. A cluster joins a group
+  // only if, on average, its members sit close to the group's name + sample tabs.
+  // ZG[k][g] = fused z-distance of embeddable tab k to its nearest text in group g.
+  const ZG = embeddable.map((tabIdx) =>
+    groupRanges.map((g) => {
+      let minZ = Infinity;
+      for (let t = g.start; t < g.end; t++) {
+        const z = fusedZ(spaces, tabIdx, t, gspaces);
+        if (z < minZ) minZ = z;
       }
-      if (vecs.length) existingVectors.push({ name: g.name, vecs });
-    }
-
-    for (const entry of tabEntries) {
-      if (!entry.vec || !existingVectors.length) {
-        remaining.push(entry);
+      return minZ;
+    })
+  );
+  const pickGroup = (scores) => {
+    let best = -1;
+    let bestZ = Infinity;
+    let secondZ = Infinity;
+    scores.forEach((z, g) => {
+      if (z < bestZ) {
+        secondZ = bestZ;
+        bestZ = z;
+        best = g;
+      } else if (z < secondZ) {
+        secondZ = z;
+      }
+    });
+    return { best, bestZ, margin: secondZ - bestZ };
+  };
+  const newClusters = [];
+  for (const cluster of allClusters) {
+    if (groupRanges.length) {
+      const mean = groupRanges.map((_, g) => cluster.reduce((sum, k) => sum + ZG[k][g], 0) / cluster.length);
+      const { best, bestZ, margin } = pickGroup(mean);
+      const limit = cluster.length >= 2 ? existingZ : existingSingleZ;
+      if (best >= 0 && bestZ <= limit && margin >= EXISTING_MARGIN_Z) {
+        const name = groupRanges[best].name;
+        if (!mergedByGroup.has(name)) mergedByGroup.set(name, []);
+        for (const k of cluster) mergedByGroup.get(name).push(compressed[embeddable[k]].id);
         continue;
       }
-      let best = null;
-      let second = null;
-      for (const g of existingVectors) {
-        let maxSim = -1;
-        for (const gv of g.vecs) {
-          const sim = cosineSimilarity(entry.vec, gv);
-          if (sim > maxSim) maxSim = sim;
-        }
-        if (!best || maxSim > best.score) {
-          second = best;
-          best = { name: g.name, score: maxSim };
-        } else if (!second || maxSim > second.score) {
-          second = { name: g.name, score: maxSim };
-        }
-      }
-      if (best && best.score >= existingSimilarity && (!second || best.score - second.score >= EXISTING_MARGIN)) {
-        if (!mergedByGroup.has(best.name)) mergedByGroup.set(best.name, []);
-        mergedByGroup.get(best.name).push(entry.tab.id);
-      } else {
-        remaining.push(entry);
-      }
     }
-  } else {
-    remaining.push(...tabEntries);
+    if (cluster.length >= 2) newClusters.push(cluster);
   }
+  if (typeof onDebug === 'function') {
+    onDebug({ embeddable, clusters: allClusters, ZG, groups: groupRanges.map((g) => g.name) });
+  }
+  const clusters = newClusters.sort((a, b) => b.length - a.length).slice(0, MAX_NEW_GROUPS);
 
-  // Phase 2: Cluster remaining ungrouped tabs with average-linkage agglomerative cosine clustering.
-  const embeddable = remaining.filter((e) => e.vec);
-  const rawClusters = agglomerativeClusterCosine(
-    embeddable.map((e) => e.vec),
-    clusterDistance
-  );
-
-  const clusters = rawClusters
-    .filter((indices) => indices.length >= 2)
-    .sort((a, b) => b.length - a.length)
-    .slice(0, MAX_NEW_GROUPS);
-
-  // Phase 3: Name each new cluster via Mozilla/smart-tab-topic.
+  // Phase 3: name each new cluster via Mozilla/smart-tab-topic.
   const outByLower = new Map();
   const orderedGroups = [];
 
@@ -512,12 +668,11 @@ export async function classifyChromeLocal(
     orderedGroups.push(rec);
   }
 
-  for (const indices of clusters) {
-    const members = indices.map((idx) => embeddable[idx]);
-    const centroid = computeCentroid(members.map((m) => m.vec));
-    const sortedTabs = [...members]
-      .sort((a, b) => cosineSimilarity(b.vec, centroid) - cosineSimilarity(a.vec, centroid))
-      .map((m) => m.tab);
+  for (const cluster of clusters) {
+    // Rank members by mean fused distance to the rest of the cluster (most central first).
+    const centrality = (k) =>
+      cluster.reduce((s, o) => s + (o === k ? 0 : D[k][o]), 0) / Math.max(1, cluster.length - 1);
+    const sortedTabs = [...cluster].sort((a, b) => centrality(a) - centrality(b)).map((k) => compressed[embeddable[k]]);
 
     const prompt = buildTopicPrompt(sortedTabs);
     let generatedText = '';

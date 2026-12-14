@@ -53,7 +53,7 @@ test('extractClusterKeywords, buildTopicPrompt, and cleanTopicLabel sanitize sma
   assert.equal(cleanTopicLabel('shopping deals deals', tabs), 'Shopping Deals');
   assert.equal(cleanTopicLabel('"none"', tabs), 'Adapter Usb');
   assert.equal(cleanTopicLabel('adult content', tabs), 'Adapter Usb');
-  assert.equal(cleanTopicLabel('Very Long Topic Name Exceeding Eighteen Chars', tabs).length, 18);
+  assert.equal(cleanTopicLabel('Very Long Topic Name Exceeding Eighteen Chars', tabs), 'Very Long Topic');
 });
 
 test('classifyChromeLocal runs smart-tab-embedding + smart-tab-topic, merges existing groups, and recovers dead ports', async () => {
@@ -130,7 +130,7 @@ test('classifyChromeLocal runs smart-tab-embedding + smart-tab-topic, merges exi
       { name: '💻 Dev', sampleTitles: ['Fix parser (github.com)', 'Rust borrow checker (stackoverflow.com)'] },
     ];
 
-    const r1 = await classifyChromeLocal(tabs, existing, { win: mockWin });
+    const r1 = await classifyChromeLocal(tabs, existing, { win: mockWin, extraModels: [] });
     assert.equal(prefs.get('browser.ml.enable'), true);
     assert.equal(embedCreates, 1);
     assert.equal(topicCreates, 1);
@@ -149,7 +149,7 @@ test('classifyChromeLocal runs smart-tab-embedding + smart-tab-topic, merges exi
         { id: 11, domain: 'ebay.com', title: 'Mechanical Keyboard auction' },
       ],
       [],
-      { win: mockWin }
+      { win: mockWin, extraModels: [] }
     );
     assert.equal(embedCreates, 2);
     assert.equal(topicCreates, 2);
@@ -159,4 +159,35 @@ test('classifyChromeLocal runs smart-tab-embedding + smart-tab-topic, merges exi
   } finally {
     resetChromeLocalEngine();
   }
+});
+
+import { agglomerativeClusterMatrix, isGenericTab, fusedDistanceMatrix } from '../zen/localChrome.mjs';
+
+test('agglomerativeClusterMatrix cuts on a precomputed distance matrix', () => {
+  const D = [
+    [0, 0.1, 5, 5],
+    [0.1, 0, 5, 5],
+    [5, 5, 0, 0.2],
+    [5, 5, 0.2, 0],
+  ];
+  const out = agglomerativeClusterMatrix(D, 1).map((c) => c.sort());
+  assert.deepEqual(out.sort((a, b) => a[0] - b[0]), [[0, 1], [2, 3]]);
+});
+
+test('isGenericTab flags app pages but not topical pages', () => {
+  assert.equal(isGenericTab({ title: 'Gmail - Inbox (12)', domain: 'mail.google.com' }), true);
+  assert.equal(isGenericTab({ title: 'YouTube', domain: 'youtube.com' }), true);
+  assert.equal(isGenericTab({ title: 'Netflix', domain: 'netflix.com' }), true);
+  assert.equal(isGenericTab({ title: 'Rust ownership explained', domain: 'doc.rust-lang.org' }), false);
+  assert.equal(isGenericTab({ title: 'Weather: Montreal, QC', domain: 'weather.com' }), false);
+});
+
+test('fusedDistanceMatrix averages z-distances and tolerates missing vectors', () => {
+  const spaces = [
+    { vecs: [[1, 0], [1, 0], [0, 1]], mu: 0.5, sd: 0.5 },
+    { vecs: [[1, 0], null, [0, 1]], mu: 0.5, sd: 0.5 },
+  ];
+  const D = fusedDistanceMatrix(spaces, 3);
+  assert.ok(D[0][1] < D[0][2]);
+  assert.equal(D[0][1], D[1][0]);
 });
