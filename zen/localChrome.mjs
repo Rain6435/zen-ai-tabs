@@ -11,6 +11,7 @@
 //   6. Name each new cluster via Mozilla/smart-tab-topic (text2text-generation).
 import { COLORS, MAX_NAME, ProviderError } from '../src/adapters/aiProvider.js';
 import { extractDomainBase } from '../src/core/sanitize.js';
+import { tabSignature, feedbackPairSet } from '../src/core/rules.js';
 
 export const DEFAULT_CLUSTER_DISTANCE = 0.85; // raw cosine distance (single-model helper)
 export const DEFAULT_CLUSTER_Z = -1.4; // fused z-distance cut for max-quality ensemble
@@ -323,11 +324,16 @@ function fusedZ(spaces, i, j, spacesB = spaces) {
   return cnt ? sum / cnt : Infinity;
 }
 
-export function fusedDistanceMatrix(spaces, n) {
+export function fusedDistanceMatrix(spaces, n, sigs = null, feedbackSets = null) {
   const D = Array.from({ length: n }, () => new Array(n).fill(0));
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      const z = fusedZ(spaces, i, j);
+      let z = fusedZ(spaces, i, j);
+      if (Number.isFinite(z) && sigs && feedbackSets) {
+        const pk = feedbackSets.pairKey(sigs[i], sigs[j]);
+        if (feedbackSets.cannotLink.has(pk)) z = Math.max(z + 2.5, 1.5);
+        else if (feedbackSets.mustLink.has(pk)) z = Math.min(z - 1.2, -1.0);
+      }
       D[i][j] = D[j][i] = Number.isFinite(z) ? z : 99;
     }
   }
@@ -733,6 +739,9 @@ export async function classifyChromeLocal(
     existingSingleZ = DEFAULT_EXISTING_SINGLE_Z,
     extraModels,
     llmCritic = false,
+    feedback = null,
+    workspaces = [],
+    workspaceZ = -1.6,
     onDebug = null,
   } = {}
 ) {
@@ -747,8 +756,9 @@ export async function classifyChromeLocal(
 
   const models = EMBEDDING_MODELS.filter((m) => m.required || resolvedExtras.includes(m.key));
   const normalizedExisting = normalizeExistingGroups(existingGroups);
+  const normalizedWorkspaces = normalizeExistingGroups(workspaces);
 
-  // One text list: tabs first, then (name + samples) for each existing group.
+  // One text list: tabs first, then existing groups, then other workspaces.
   const tabTexts = compressed.map((t) => buildEmbedInput(t));
   const groupTexts = [];
   const groupRanges = [];
@@ -756,6 +766,12 @@ export async function classifyChromeLocal(
     const start = groupTexts.length;
     groupTexts.push(g.name, ...g.sampleTitles);
     groupRanges.push({ name: g.name, start, end: groupTexts.length });
+  }
+  const wsRanges = [];
+  for (const ws of normalizedWorkspaces) {
+    const start = groupTexts.length;
+    groupTexts.push(ws.name, ...ws.sampleTitles);
+    wsRanges.push({ name: ws.name, start, end: groupTexts.length });
   }
   const embedded = await embedAll(win, models, [...tabTexts, ...groupTexts]);
   const nTabs = compressed.length;
@@ -775,23 +791,24 @@ export async function classifyChromeLocal(
   const embeddable = [];
   for (let i = 0; i < nTabs; i++) if (hasVec(i) && !generic[i]) embeddable.push(i);
   const sub = spaces.map((s) => ({ ...s, vecs: embeddable.map((i) => s.vecs[i]) }));
-  const D = fusedDistanceMatrix(sub, embeddable.length);
+  const fbSets = feedback ? feedbackPairSet(feedback) : null;
+  const sigs = fbSets ? embeddable.map((i) => tabSignature(compressed[i])) : null;
+  const D = fusedDistanceMatrix(sub, embeddable.length, sigs, fbSets);
   const allClusters = agglomerativeClusterMatrix(D, resolvedClusterZ);
 
-  // Phase 2: match clusters (and strong singletons) to existing groups. A cluster joins a group
-  // only if, on average, its members sit close to the group's name + sample tabs.
-  // ZG[k][g] = fused z-distance of embeddable tab k to its nearest text in group g.
-  const ZG = embeddable.map((tabIdx) =>
-    groupRanges.map((g) => {
-      let minZ = Infinity;
-      for (let t = g.start; t < g.end; t++) {
-        const z = fusedZ(spaces, tabIdx, t, gspaces);
-        if (z < minZ) minZ = z;
-      }
-      return minZ;
-    })
-  );
-  const pickGroup = (scores) => {
+  // Phase 2: match clusters (and strong singletons) to existing groups.
+  const minZToRange = (tabIdx, r) => {
+    let minZ = Infinity;
+    for (let t = r.start; t < r.end; t++) {
+      const z = fusedZ(spaces, tabIdx, t, gspaces);
+      if (z < minZ) minZ = z;
+    }
+    return minZ;
+  };
+  const ZG = embeddable.map((tabIdx) => groupRanges.map((g) => minZToRange(tabIdx, g)));
+  const ZW = wsRanges.length ? embeddable.map((tabIdx) => wsRanges.map((ws) => minZToRange(tabIdx, ws))) : [];
+
+  const pickBest = (scores) => {
     let best = -1;
     let bestZ = Infinity;
     let secondZ = Infinity;
@@ -810,7 +827,7 @@ export async function classifyChromeLocal(
   for (const cluster of allClusters) {
     if (groupRanges.length) {
       const mean = groupRanges.map((_, g) => cluster.reduce((sum, k) => sum + ZG[k][g], 0) / cluster.length);
-      const { best, bestZ, margin } = pickGroup(mean);
+      const { best, bestZ, margin } = pickBest(mean);
       const limit = cluster.length >= 2 ? resolvedExistingZ : existingSingleZ;
       if (best >= 0 && bestZ <= limit && margin >= EXISTING_MARGIN_Z) {
         const name = groupRanges[best].name;
@@ -829,7 +846,7 @@ export async function classifyChromeLocal(
     clusters = await auditClustersWithCritic(win, clusters, embeddable, D, compressed);
   }
 
-  // Phase 3: name each new cluster via Mozilla/smart-tab-topic.
+  // Phase 3: name each new cluster via Mozilla/smart-tab-topic (+ optional workspace suggestion).
   const outByLower = new Map();
   const orderedGroups = [];
 
@@ -840,10 +857,18 @@ export async function classifyChromeLocal(
   }
 
   for (const cluster of clusters) {
-    // Rank members by mean fused distance to the rest of the cluster (most central first).
     const centrality = (k) =>
       cluster.reduce((s, o) => s + (o === k ? 0 : D[k][o]), 0) / Math.max(1, cluster.length - 1);
     const sortedTabs = [...cluster].sort((a, b) => centrality(a) - centrality(b)).map((k) => compressed[embeddable[k]]);
+
+    let workspace;
+    if (wsRanges.length) {
+      const meanWs = wsRanges.map((_, w) => cluster.reduce((sum, k) => sum + ZW[k][w], 0) / cluster.length);
+      const { best, bestZ, margin } = pickBest(meanWs);
+      if (best >= 0 && bestZ <= workspaceZ && margin >= EXISTING_MARGIN_Z) {
+        workspace = wsRanges[best].name;
+      }
+    }
 
     const prompt = buildTopicPrompt(sortedTabs);
     let generatedText = '';
@@ -864,9 +889,11 @@ export async function classifyChromeLocal(
     const tabIds = sortedTabs.map((t) => t.id);
 
     if (outByLower.has(key)) {
-      outByLower.get(key).tabIds.push(...tabIds);
+      const existingRec = outByLower.get(key);
+      existingRec.tabIds.push(...tabIds);
+      if (workspace && !existingRec.workspace) existingRec.workspace = workspace;
     } else {
-      const rec = { name, tabIds };
+      const rec = { name, tabIds, ...(workspace ? { workspace } : {}) };
       outByLower.set(key, rec);
       orderedGroups.push(rec);
     }
@@ -877,6 +904,24 @@ export async function classifyChromeLocal(
       name: g.name,
       color: COLORS[i % COLORS.length],
       tabIds: g.tabIds,
+      ...(g.workspace ? { workspace: g.workspace } : {}),
     })),
   };
+}
+
+// Fast single-tab classifier for background auto-sorting into an existing folder/group.
+export async function classifySingleTabLocal(
+  tab,
+  existingGroups = [],
+  { win = globalThis, profile = 'max', existingSingleZ = DEFAULT_EXISTING_SINGLE_Z } = {}
+) {
+  if (!tab || !existingGroups?.length || isGenericTab(tab)) return null;
+  const res = await classifyChromeLocal([tab], existingGroups, {
+    win,
+    profile,
+    existingSingleZ,
+    llmCritic: false,
+  });
+  const g = res?.groups?.[0];
+  return g && g.tabIds?.includes(tab.id) ? g.name : null;
 }

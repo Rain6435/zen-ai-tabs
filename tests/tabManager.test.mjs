@@ -4,6 +4,7 @@ import {
   captureSanitizedState,
   applyGroupDiff,
   rollbackLastState,
+  closeDuplicateTabs,
 } from '../src/core/tabManager.js';
 
 function createBrowserMock({ tabs = [], groups = [], failUpdateOnInvalidColor = true } = {}) {
@@ -12,6 +13,8 @@ function createBrowserMock({ tabs = [], groups = [], failUpdateOnInvalidColor = 
   const tabList = tabs.map((t) => ({ ...t }));
   const groupList = groups.map((g) => ({ ...g }));
   const updateCalls = [];
+  const discardedIds = [];
+  const removedIds = [];
   let throwOnMove = false;
   let throwOnGroup = false;
 
@@ -19,6 +22,8 @@ function createBrowserMock({ tabs = [], groups = [], failUpdateOnInvalidColor = 
     _tabList: tabList,
     _groupList: groupList,
     _updateCalls: updateCalls,
+    _discardedIds: discardedIds,
+    _removedIds: removedIds,
     _storage: storage,
     setThrowOnMove(v) {
       throwOnMove = v;
@@ -62,6 +67,22 @@ function createBrowserMock({ tabs = [], groups = [], failUpdateOnInvalidColor = 
         if (throwOnMove) throw new Error('move failed');
         const t = tabList.find((x) => x.id === tabId);
         if (t) t.index = index;
+      },
+      async discard(tabIds) {
+        const list = Array.isArray(tabIds) ? tabIds : [tabIds];
+        discardedIds.push(...list);
+        for (const id of list) {
+          const t = tabList.find((x) => x.id === id);
+          if (t) t.discarded = true;
+        }
+      },
+      async remove(tabIds) {
+        const list = Array.isArray(tabIds) ? tabIds : [tabIds];
+        removedIds.push(...list);
+        for (const id of list) {
+          const idx = tabList.findIndex((x) => x.id === id);
+          if (idx !== -1) tabList.splice(idx, 1);
+        }
       },
     },
     tabGroups: {
@@ -167,6 +188,50 @@ test('tabManager removes snapshot when apply fails and keeps snapshot if rollbac
     };
     await assert.rejects(() => rollbackLastState(), /ungroup exploded/);
     assert.equal(mock._storage.snapshots.length, 1);
+  } finally {
+    globalThis.browser = prev;
+  }
+});
+
+test('tabManager allows fromRule singletons, collapses/hibernates background tabs, and closes duplicates', async () => {
+  const prev = globalThis.browser;
+  const mock = createBrowserMock({
+    tabs: [
+      { id: 1, windowId: 1, index: 0, pinned: false, hidden: false, active: true, groupId: -1, url: 'https://github.com/a', title: 'Repo A' },
+      { id: 2, windowId: 1, index: 1, pinned: false, hidden: false, active: false, groupId: -1, url: 'https://docs.rs/tokio', title: 'Tokio' },
+      { id: 3, windowId: 1, index: 2, pinned: false, hidden: false, active: false, groupId: -1, url: 'https://github.com/a?utm_source=x', title: 'Repo A Dup' },
+    ],
+    groups: [],
+  });
+  globalThis.browser = mock;
+
+  try {
+    const state = await captureSanitizedState(1);
+    assert.equal(state.activeId, 1);
+
+    // 1-tab group is dropped unless fromRule is set
+    const aiSingle = await applyGroupDiff({ groups: [{ name: 'Docs', color: 'cyan', tabIds: [2] }] }, 1);
+    assert.equal(aiSingle.applied.length, 0);
+
+    const res = await applyGroupDiff(
+      {
+        groups: [
+          { name: 'Code', color: 'blue', tabIds: [1], fromRule: true },
+          { name: 'Docs', color: 'green', tabIds: [2], fromRule: true },
+        ],
+      },
+      1,
+      { collapseNew: true, hibernateCollapsed: true },
+    );
+    assert.equal(res.applied.length, 2);
+    assert.equal(res.hibernated, 1);
+    assert.deepEqual(mock._discardedIds, [2]); // active tab 1 is NOT discarded
+    assert.ok(mock._groupList.every((g) => g.collapsed === true));
+
+    const dupRes = await closeDuplicateTabs([3]);
+    assert.deepEqual(dupRes, { closed: 1 });
+    assert.deepEqual(mock._removedIds, [3]);
+    assert.deepEqual(await closeDuplicateTabs([]), { closed: 0 });
   } finally {
     globalThis.browser = prev;
   }

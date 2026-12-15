@@ -4,6 +4,8 @@ import {
   callGemini,
   callClaude,
   callOpenAI,
+  callOpenAICompatible,
+  normalizeChatEndpoint,
   validateGroups,
   ProviderError,
 } from '../src/adapters/aiProvider.js';
@@ -132,19 +134,54 @@ test('callOpenAI gates reasoning_effort to gpt-6-luna and surfaces refusals', as
   );
 });
 
-test('validateGroups allows 1-tab existing-group merge and avoids seen poisoning on dropped <2 groups', () => {
+test('callOpenAICompatible normalizes endpoint, omits empty auth, falls back on 400 response_format, and strips fences', async () => {
+  assert.equal(normalizeChatEndpoint('http://localhost:11434'), 'http://localhost:11434/v1/chat/completions');
+  assert.equal(normalizeChatEndpoint('http://127.0.0.1:1234/v1'), 'http://127.0.0.1:1234/v1/chat/completions');
+
+  let calls = 0;
+  let lastInit = null;
+  await withMockFetch(
+    async (url, init) => {
+      calls++;
+      lastInit = init;
+      assert.equal(url, 'http://localhost:11434/v1/chat/completions');
+      const body = JSON.parse(init.body);
+      if (calls === 1 && body.response_format) {
+        return new Response('unsupported response_format', { status: 400 });
+      }
+      assert.match(body.messages[0].content, /Group by project/);
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '```json\n{"groups":[{"name":"🔧 Dev","color":"cyan","tabIds":[1,2]}]}\n```' } }],
+        }),
+        { status: 200 }
+      );
+    },
+    async () => {
+      const res = await callOpenAICompatible(sampleTabs, '', 'llama3.2', [], {
+        endpoint: 'http://localhost:11434',
+        customPrompt: 'Group by project',
+      });
+      assert.equal(calls, 2);
+      assert.equal('authorization' in lastInit.headers, false);
+      assert.equal(res.groups[0].name, '🔧 Dev');
+    }
+  );
+});
+
+test('validateGroups allows 1-tab existing-group merge, avoids seen poisoning, and validates allowedWorkspaces', () => {
   const allowed = new Set([1, 2, 3]);
   const raw = {
     groups: [
       { name: 'New Tiny', color: 'blue', tabIds: [1] }, // dropped (<2)
-      { name: '💻 Dev', color: 'green', tabIds: [1, 2] }, // tab 1 must NOT be poisoned!
-      { name: 'Existing Group', color: 'purple', tabIds: [3] }, // 1-tab allowed because existing
+      { name: '💻 Dev', color: 'green', tabIds: [1, 2], workspace: 'work' },
+      { name: 'Existing Group', color: 'purple', tabIds: [3], workspace: 'nonexistent' },
       { name: 'Bad New', color: 'red', tabIds: [999, 3] }, // 999 invalid, 3 already used -> dropped
     ],
   };
-  const res = validateGroups(raw, allowed, ['existing group']);
+  const res = validateGroups(raw, allowed, ['existing group'], { allowedWorkspaces: ['Work', 'Personal'] });
   assert.equal(res.groups.length, 2);
-  assert.deepEqual(res.groups[0], { name: '💻 Dev', color: 'green', tabIds: [1, 2] });
+  assert.deepEqual(res.groups[0], { name: '💻 Dev', color: 'green', tabIds: [1, 2], workspace: 'Work' });
   assert.deepEqual(res.groups[1], { name: 'Existing Group', color: 'purple', tabIds: [3] });
   assert.equal(res.dropped, 2);
 });

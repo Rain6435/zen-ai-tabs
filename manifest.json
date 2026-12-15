@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Zen AI Tabs",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "BYOK AI tab grouping for Zen/Firefox. Sanitized, schema-validated, snapshot-backed undo.",
   "icons": {
     "48": "src/ui/icon.svg",
@@ -23,7 +23,12 @@
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
     "https://api.anthropic.com/*",
-    "https://api.openai.com/*"
+    "https://api.openai.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "background": {
     "scripts": ["src/background.js"],
@@ -35,6 +40,6 @@
     "default_popup": "src/ui/popup.html"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com"
+    "extension_pages": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*"
   }
 }

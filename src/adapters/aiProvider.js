@@ -9,6 +9,10 @@ export const DEFAULT_MODELS = {
   claude: 'claude-haiku-5-5',
   claudeOauth: 'claude-haiku-4-5-20251001',
   openai: 'gpt-6-luna',
+  custom: 'llama3.2',
+};
+export const DEFAULT_ENDPOINTS = {
+  custom: 'http://localhost:11434/v1/chat/completions',
 };
 const TIMEOUT_MS = 20000;
 
@@ -33,6 +37,31 @@ export const GROUP_SCHEMA = {
   additionalProperties: false,
 };
 
+function buildSchema(opts = {}) {
+  const workspaces = Array.isArray(opts?.workspaces) ? opts.workspaces.filter(Boolean) : [];
+  if (!workspaces.length) return GROUP_SCHEMA;
+  return {
+    ...GROUP_SCHEMA,
+    properties: {
+      groups: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            ...GROUP_SCHEMA.properties.groups.items.properties,
+            workspace: {
+              type: 'string',
+              description: `Optional target workspace (${workspaces.map((w) => w.name).join(', ')})`,
+            },
+          },
+          required: ['name', 'color', 'tabIds'],
+          additionalProperties: false,
+        },
+      },
+    },
+  };
+}
+
 const SYSTEM = [
   'You cluster browser tabs into topical groups.',
   'Input lines are "[ID | domain | title]". Output only the JSON defined by the schema.',
@@ -41,6 +70,20 @@ const SYSTEM = [
   'do not create new groups with fewer than 2 tabs (1 tab is allowed when reusing an existing group name); leave unrelated tabs out.',
   'Group name: one emoji then a short label, max 18 characters.',
 ].join(' ');
+
+function buildSystemPrompt(opts = {}) {
+  const parts = [SYSTEM];
+  const workspaces = Array.isArray(opts?.workspaces) ? opts.workspaces.filter(Boolean) : [];
+  if (workspaces.length) {
+    const desc = workspaces.map((w) => JSON.stringify(w.name)).join(', ');
+    parts.push(`Optional workspace routing: if a group clearly belongs in another existing workspace (${desc}), set "workspace" to that exact workspace name; otherwise omit "workspace".`);
+  }
+  const custom = String(opts?.customPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (custom) {
+    parts.push(`User instructions: ${custom}`);
+  }
+  return parts.join(' ');
+}
 
 export class ProviderError extends Error {
   constructor(message, status = 0) {
@@ -57,9 +100,9 @@ function buildUserPrompt(compressed, existingGroups) {
   return `${existing}Tabs:\n${toPromptLines(compressed)}`;
 }
 
-async function post(url, headers, body) {
+async function post(url, headers, body, timeoutMs = TIMEOUT_MS) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -89,26 +132,55 @@ async function post(url, headers, body) {
 
 function parseJsonPayload(s) {
   if (typeof s !== 'string') return s;
+  let cleaned = s.trim();
+  const fence = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fence) cleaned = fence[1].trim();
   try {
-    return JSON.parse(s);
+    return JSON.parse(cleaned);
   } catch {
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+      try {
+        return JSON.parse(cleaned.slice(first, last + 1));
+      } catch {
+        /* fall through */
+      }
+    }
     throw new ProviderError('Model output is not valid JSON');
   }
 }
 
+export function normalizeChatEndpoint(endpoint) {
+  const raw = String(endpoint || DEFAULT_ENDPOINTS.custom).trim();
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new ProviderError(`Invalid custom endpoint URL: ${raw}`);
+  }
+  if (!/^https?:$/i.test(u.protocol)) {
+    throw new ProviderError('Custom endpoint URL must start with http:// or https://');
+  }
+  const path = u.pathname.replace(/\/+$/, '');
+  if (!path) u.pathname = '/v1/chat/completions';
+  else if (/\/v\d+$/i.test(path)) u.pathname = `${path}/chat/completions`;
+  return u.href;
+}
+
 // Gemini: generateContent with responseMimeType + responseJsonSchema (REST, camelCase).
-export async function callGemini(compressed, apiKey, model = DEFAULT_MODELS.gemini, existingGroups = []) {
+export async function callGemini(compressed, apiKey, model = DEFAULT_MODELS.gemini, existingGroups = [], opts = {}) {
   const data = await post(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     { 'x-goog-api-key': apiKey },
     {
-      systemInstruction: { parts: [{ text: SYSTEM }] },
+      systemInstruction: { parts: [{ text: buildSystemPrompt(opts) }] },
       contents: [{ role: 'user', parts: [{ text: buildUserPrompt(compressed, existingGroups) }] }],
       generationConfig: {
         temperature: 0,
         maxOutputTokens: 4096,
         responseMimeType: 'application/json',
-        responseJsonSchema: GROUP_SCHEMA,
+        responseJsonSchema: buildSchema(opts),
       },
     }
   );
@@ -133,7 +205,7 @@ export async function callGemini(compressed, apiKey, model = DEFAULT_MODELS.gemi
 // credential: API key string, or { type: 'apikey' | 'oauth', token }.
 // OAuth (Claude Pro/Max, from ~/.claude/.credentials.json) uses Bearer auth with the oauth beta flag;
 // non-exempt models reject OAuth tokens outside Claude Code, so Haiku 4.5 is the OAuth default.
-export async function callClaude(compressed, credential, model = DEFAULT_MODELS.claude, existingGroups = []) {
+export async function callClaude(compressed, credential, model = DEFAULT_MODELS.claude, existingGroups = [], opts = {}) {
   const TOOL = 'apply_tab_groups';
   const auth = typeof credential === 'string' ? { type: 'apikey', token: credential } : credential;
   if (auth.type === 'oauth' && !/haiku/i.test(model)) {
@@ -155,8 +227,8 @@ export async function callClaude(compressed, credential, model = DEFAULT_MODELS.
       model,
       max_tokens: 4096,
       ...(supportsTemperature ? { temperature: 0 } : {}),
-      system: SYSTEM,
-      tools: [{ name: TOOL, description: 'Apply the tab grouping plan.', input_schema: GROUP_SCHEMA }],
+      system: buildSystemPrompt(opts),
+      tools: [{ name: TOOL, description: 'Apply the tab grouping plan.', input_schema: buildSchema(opts) }],
       tool_choice: { type: 'tool', name: TOOL },
       messages: [{ role: 'user', content: buildUserPrompt(compressed, existingGroups) }],
     });
@@ -182,17 +254,17 @@ export async function callClaude(compressed, credential, model = DEFAULT_MODELS.
 }
 
 // OpenAI: Chat Completions with strict json_schema.
-export async function callOpenAI(compressed, apiKey, model = DEFAULT_MODELS.openai, existingGroups = []) {
+export async function callOpenAI(compressed, apiKey, model = DEFAULT_MODELS.openai, existingGroups = [], opts = {}) {
   const payload = {
     model,
     max_completion_tokens: 4096,
     messages: [
-      { role: 'system', content: SYSTEM },
+      { role: 'system', content: buildSystemPrompt(opts) },
       { role: 'user', content: buildUserPrompt(compressed, existingGroups) },
     ],
     response_format: {
       type: 'json_schema',
-      json_schema: { name: 'apply_tab_groups', strict: true, schema: GROUP_SCHEMA },
+      json_schema: { name: 'apply_tab_groups', strict: true, schema: buildSchema(opts) },
     },
   };
   // gpt-6-luna supports reasoning_effort: 'none' for lowest latency; other models may reject it.
@@ -219,19 +291,62 @@ export async function callOpenAI(compressed, apiKey, model = DEFAULT_MODELS.open
   }
 }
 
-const ADAPTERS = { gemini: callGemini, claude: callClaude, openai: callOpenAI };
+// OpenAI-compatible custom endpoint (Ollama, LM Studio, OpenRouter, vLLM, etc.).
+export async function callOpenAICompatible(
+  compressed,
+  apiKey,
+  model = DEFAULT_MODELS.custom,
+  existingGroups = [],
+  opts = {}
+) {
+  const endpoint = normalizeChatEndpoint(opts?.endpoint || DEFAULT_ENDPOINTS.custom);
+  const headers = apiKey ? { authorization: `Bearer ${apiKey}` } : {};
+  const system = `${buildSystemPrompt(opts)} Reply with a JSON object matching {"groups":[{"name":"...","color":"blue","tabIds":[1,2]}]}. Colors: ${COLORS.join(', ')}.`;
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: buildUserPrompt(compressed, existingGroups) },
+  ];
+  const baseBody = { model, temperature: 0, max_tokens: 4096, messages };
 
-export function callProvider(provider, compressed, apiKey, model, existingGroups) {
+  let data;
+  try {
+    data = await post(endpoint, headers, { ...baseBody, response_format: { type: 'json_object' } }, 45000);
+  } catch (e) {
+    if (e.status === 400 || e.status === 422) {
+      data = await post(endpoint, headers, baseBody, 45000);
+    } else {
+      throw e;
+    }
+  }
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) throw new ProviderError('Custom endpoint returned no content');
+  return parseJsonPayload(content);
+}
+
+const ADAPTERS = {
+  gemini: callGemini,
+  claude: callClaude,
+  openai: callOpenAI,
+  custom: callOpenAICompatible,
+};
+
+export function callProvider(provider, compressed, apiKey, model, existingGroups, opts = {}) {
   const fn = ADAPTERS[provider];
   if (!fn) throw new ProviderError(`Unknown provider: ${provider}`);
-  return fn(compressed, apiKey, model || undefined, existingGroups);
+  return fn(compressed, apiKey, model || undefined, existingGroups, opts);
 }
 
 // Schema validation + sanitization of model output. Never trusts IDs or structure.
 // allowedIds: Set<number> of tab IDs that were actually sent.
-export function validateGroups(raw, allowedIds, existingGroupNames = []) {
+export function validateGroups(raw, allowedIds, existingGroupNames = [], { allowedWorkspaces = [] } = {}) {
   const existingSet = new Set(
     [...existingGroupNames].map((n) => String(n || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const wsMap = new Map(
+    (allowedWorkspaces || [])
+      .map((w) => (typeof w === 'string' ? w : w?.name))
+      .filter(Boolean)
+      .map((name) => [name.trim().toLowerCase(), name.trim()])
   );
   const seen = new Set();
   const out = [];
@@ -254,7 +369,9 @@ export function validateGroups(raw, allowedIds, existingGroupNames = []) {
     const minSize = existingSet.has(name.toLowerCase()) ? 1 : 2;
     if (!name || clean.length < minSize) continue;
     for (const id of clean) seen.add(id);
-    out.push({ name, color, tabIds: clean });
+    const wsKey = typeof g?.workspace === 'string' ? g.workspace.trim().toLowerCase() : '';
+    const workspace = wsKey && wsMap.has(wsKey) ? wsMap.get(wsKey) : undefined;
+    out.push({ name, color, tabIds: clean, ...(workspace ? { workspace } : {}) });
   }
   return { groups: out, dropped };
 }

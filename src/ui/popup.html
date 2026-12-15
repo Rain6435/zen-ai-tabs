@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <div class="mark" aria-hidden="true">Z</div>
+  <img class="mark" src="icon.svg" width="28" height="28" alt="" aria-hidden="true">
   <div>
     <h1>Zen AI Tabs</h1>
     <div class="subtitle">Group ungrouped tabs with AI</div>
@@ -22,13 +22,20 @@
       <option value="gemini">Google Gemini</option>
       <option value="claude">Anthropic Claude</option>
       <option value="openai">OpenAI</option>
+      <option value="custom">Custom / Ollama (OpenAI-compatible)</option>
     </select>
+  </label>
+
+  <label class="field" id="endpointField" hidden>
+    <span>Endpoint URL</span>
+    <input id="endpoint" type="text" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1/chat/completions">
+    <span class="hint">Ollama, LM Studio, or any OpenAI-compatible chat completions URL.</span>
   </label>
 
   <label class="field" id="keyField">
     <span>API key</span>
     <input id="key" type="password" autocomplete="off" spellcheck="false">
-    <span class="hint">Stored locally in this browser only.</span>
+    <span class="hint" id="keyHint">Stored locally in this browser only.</span>
   </label>
 
   <label id="oauthRow" class="switch" hidden>
@@ -43,12 +50,73 @@
     <input id="model" type="text" autocomplete="off" spellcheck="false">
     <span class="hint">Leave blank for the default.</span>
   </label>
+
+  <label class="switch">
+    <span>Preview &amp; rename before applying</span>
+    <input id="previewToggle" type="checkbox">
+    <span class="track" aria-hidden="true"></span>
+  </label>
+
+  <label class="switch">
+    <span>Collapse newly created groups</span>
+    <input id="collapseToggle" type="checkbox">
+    <span class="track" aria-hidden="true"></span>
+  </label>
+
+  <label class="switch">
+    <span>Hibernate tabs in collapsed groups</span>
+    <input id="hibernateToggle" type="checkbox">
+    <span class="track" aria-hidden="true"></span>
+  </label>
+
+  <details class="more">
+    <summary>Rules, Prompt &amp; Auto-tidy</summary>
+    <div class="more-body">
+      <label class="field">
+        <span>Rules</span>
+        <textarea id="rules" rows="3" spellcheck="false" placeholder="github.com -> Dev [blue]&#10;title:invoice -> Finance [green]"></textarea>
+        <span class="hint">One per line: domain or title:keyword -&gt; Group Name [color]</span>
+      </label>
+
+      <label class="field">
+        <span>Custom prompt instructions</span>
+        <textarea id="customPrompt" rows="2" placeholder="e.g. Keep group names short (1-2 words)."></textarea>
+      </label>
+
+      <label class="field">
+        <span>Auto-tidy threshold</span>
+        <input id="autoTidyThreshold" type="number" min="0" step="1" placeholder="0">
+        <span class="hint">0 = off; auto-tidy when ungrouped tabs reach N.</span>
+      </label>
+    </div>
+  </details>
 </main>
 
 <div class="actions">
   <button id="tidy" class="primary">Tidy ungrouped</button>
   <button id="undo" class="ghost">Undo</button>
 </div>
+
+<div class="tools">
+  <button id="findDups" class="ghost mini">Find Dupes</button>
+</div>
+
+<section id="dupsCard" class="card subcard" hidden>
+  <div id="dupsSummary" class="hint"></div>
+  <div class="preview-actions">
+    <button id="closeDups" class="primary mini">Close duplicates</button>
+    <button id="dismissDups" class="ghost mini">Dismiss</button>
+  </div>
+</section>
+
+<section id="previewCard" class="card subcard" hidden>
+  <div class="preview-header">Preview groups</div>
+  <div id="previewList" class="preview-list"></div>
+  <div class="preview-actions">
+    <button id="applyPreview" class="primary mini">Apply selected</button>
+    <button id="cancelPreview" class="ghost mini">Cancel</button>
+  </div>
+</section>
 
 <div id="status" role="status" aria-live="polite"></div>
 

@@ -11,7 +11,9 @@
 }
 
 #zen-ai-tabs-panel .zat-root {
-  width: 324px;
+  width: 348px;
+  max-height: 600px;
+  overflow-y: auto;
   padding: 14px;
   color: var(--toolbox-textcolor, var(--toolbar-color, currentColor));
   font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -28,12 +30,8 @@
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(135deg, var(--zen-primary-color, #3b6ef5), #8b5cf6);
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font-weight: 700;
-  font-size: 14px;
+  display: block;
+  flex: none;
 }
 
 #zen-ai-tabs-panel .zat-title {
@@ -72,7 +70,8 @@
 
 #zen-ai-tabs-panel select,
 #zen-ai-tabs-panel input[type="text"],
-#zen-ai-tabs-panel input[type="password"] {
+#zen-ai-tabs-panel input[type="password"],
+#zen-ai-tabs-panel textarea {
   width: 100%;
   box-sizing: border-box;
   padding: 7px 9px;
@@ -84,8 +83,15 @@
   outline: none;
 }
 
+#zen-ai-tabs-panel textarea {
+  resize: vertical;
+  min-height: 46px;
+  font-size: 12px;
+}
+
 #zen-ai-tabs-panel select:focus,
-#zen-ai-tabs-panel input:focus {
+#zen-ai-tabs-panel input:focus,
+#zen-ai-tabs-panel textarea:focus {
   border-color: var(--zen-primary-color, #3b6ef5);
 }
 
@@ -135,11 +141,39 @@
   transform: translateX(12px);
 }
 
+#zen-ai-tabs-panel .zat-more {
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding-top: 8px;
+}
+
+#zen-ai-tabs-panel .zat-more > summary {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.78;
+  cursor: pointer;
+  user-select: none;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+#zen-ai-tabs-panel .zat-more-body {
+  display: grid;
+  gap: 9px;
+  margin-top: 9px;
+}
+
 #zen-ai-tabs-panel .zat-actions {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 10px;
+}
+
+#zen-ai-tabs-panel .zat-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 #zen-ai-tabs-panel button {
@@ -153,6 +187,11 @@
   cursor: pointer;
 }
 
+#zen-ai-tabs-panel button.zat-mini {
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
 #zen-ai-tabs-panel button:disabled {
   opacity: 0.5;
   cursor: default;
@@ -162,6 +201,49 @@
   background: var(--zen-primary-color, #3b6ef5);
   border-color: var(--zen-primary-color, #3b6ef5);
   color: #fff;
+}
+
+#zen-ai-tabs-panel .zat-preview {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  display: grid;
+  gap: 7px;
+}
+
+#zen-ai-tabs-panel .zat-preview-head {
+  font-size: 11px;
+  font-weight: 650;
+  opacity: 0.85;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+#zen-ai-tabs-panel .zat-preview-row {
+  display: grid;
+  grid-template-columns: auto 10px 1fr auto;
+  align-items: center;
+  gap: 6px;
+}
+
+#zen-ai-tabs-panel .zat-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--zen-primary-color, #3b6ef5);
+}
+
+#zen-ai-tabs-panel .zat-preview-row input[type="text"] {
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+#zen-ai-tabs-panel .zat-count {
+  font-size: 11px;
+  opacity: 0.72;
+  white-space: nowrap;
 }
 
 #zen-ai-tabs-status {

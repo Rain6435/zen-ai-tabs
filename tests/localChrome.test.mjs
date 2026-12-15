@@ -8,8 +8,10 @@ import {
   buildTopicPrompt,
   cleanTopicLabel,
   classifyChromeLocal,
+  classifySingleTabLocal,
   resetChromeLocalEngine,
 } from '../zen/localChrome.mjs';
+import { tabSignature, recordUndoFeedback, recordMoveFeedback } from '../src/core/rules.js';
 
 test('poolEmbedding handles tensors, 2D arrays, nested embedding objects, and L2 normalizes', () => {
   const fromTensor = poolEmbedding({ data: new Float32Array([3, 4]), dims: [1, 2] });
@@ -263,6 +265,104 @@ test('classifyChromeLocal invokes optional Qwen critic to peel borderline outlie
     assert.ok(criticCalls >= 1);
     assert.equal(res.groups.length, 1);
     assert.deepEqual(res.groups[0].tabIds.sort(), [1, 2]);
+  } finally {
+    resetChromeLocalEngine();
+  }
+});
+
+test('classifyChromeLocal respects mustLink/cannotLink feedback, suggests workspace routing, and classifySingleTabLocal matches existing groups', async () => {
+  resetChromeLocalEngine();
+  const vecMap = (t) => {
+    const s = t.toLowerCase();
+    if (s.includes('sprint') || s.includes('work')) return [1, 0, 0];
+    if (s.includes('tokio') || s.includes('rust')) return [0, 1, 0];
+    if (s.includes('alpha')) return [1, 0, 0];
+    if (s.includes('beta')) return [0.99, 0.05, 0];
+    if (s.includes('gamma')) return [0, 1, 0];
+    return [0, 0, 1];
+  };
+  const mockWin = {
+    Services: { prefs: { getBoolPref: () => true, setBoolPref: () => {} } },
+    ChromeUtils: {
+      importESModule: () => ({
+        async createEngine(opts) {
+          if (opts.taskName === 'feature-extraction') {
+            return { async run(req) { return { data: new Float32Array(vecMap(req.args[0][0])), dims: [1, 3] }; } };
+          }
+          if (opts.taskName === 'text2text-generation') {
+            return { async run() { return [{ generated_text: 'Mixed Topic' }]; } };
+          }
+          throw new Error('Unexpected task ' + opts.taskName);
+        },
+      }),
+    },
+  };
+
+  try {
+    // 1. cannotLink prevents Alpha + Beta (nearly identical vectors) from clustering together
+    const tAlpha = { id: 1, domain: 'a.com', title: 'Alpha guide' };
+    const tBeta = { id: 2, domain: 'b.com', title: 'Beta guide' };
+    const tGamma = { id: 3, domain: 'c.com', title: 'Gamma guide' };
+    const sigA = tabSignature(tAlpha);
+    const sigB = tabSignature(tBeta);
+    const sigG = tabSignature(tGamma);
+
+    let fb = recordUndoFeedback({}, [[sigA, sigB]]);
+    fb = recordMoveFeedback(fb, sigB, [sigG], []);
+
+    const noAlphaBeta = await classifyChromeLocal(
+      [tAlpha, tBeta, tGamma, { id: 4, domain: 'other.org', title: 'Delta page' }],
+      [],
+      {
+        win: mockWin,
+        extraModels: [],
+        clusterZ: -0.5,
+        feedback: fb,
+      },
+    );
+    const groupForAlpha = noAlphaBeta.groups.find((g) => g.tabIds.includes(1));
+    assert.equal(groupForAlpha, undefined, 'cannotLink prevented Alpha+Beta from forming a group');
+    const groupForBeta = noAlphaBeta.groups.find((g) => g.tabIds.includes(2));
+    assert.ok(groupForBeta?.tabIds.includes(3), 'mustLink paired Beta with Gamma');
+
+    // 2. Workspace routing attaches workspace name when similarity is high
+    const wsRes = await classifyChromeLocal(
+      [
+        { id: 10, domain: 'jira.com', title: 'Sprint board' },
+        { id: 11, domain: 'linear.app', title: 'Sprint planning' },
+        { id: 12, domain: 'cooking.com', title: 'Pasta recipe' },
+      ],
+      [],
+      {
+        win: mockWin,
+        extraModels: [],
+        clusterZ: -0.3,
+        workspaces: [
+          { name: 'Work', sampleTitles: ['Sprint Q4 (jira.com)'] },
+          { name: 'Personal', sampleTitles: ['Recipes (cooking.com)'] },
+        ],
+      },
+    );
+    const sprintGroup = wsRes.groups.find((g) => g.tabIds.includes(10));
+    assert.equal(sprintGroup?.workspace, 'Work');
+
+    // 3. classifySingleTabLocal routes a single new tab into an existing group or returns null for generic tabs
+    const match = await classifySingleTabLocal(
+      { id: 20, domain: 'tokio.rs', title: 'Tokio tutorial' },
+      [
+        { name: 'Rust', sampleTitles: ['Rust async guide (tokio.rs)'] },
+        { name: 'Cooking', sampleTitles: ['Pasta sauce'] },
+      ],
+      { win: mockWin, profile: 'fast' },
+    );
+    assert.equal(match, 'Rust');
+
+    const generic = await classifySingleTabLocal(
+      { id: 21, domain: 'mail.google.com', title: 'Gmail - Inbox' },
+      [{ name: 'Rust', sampleTitles: ['Rust async guide'] }],
+      { win: mockWin, profile: 'fast' },
+    );
+    assert.equal(generic, null);
   } finally {
     resetChromeLocalEngine();
   }

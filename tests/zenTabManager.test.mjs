@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   captureZenState,
+  collectOtherWorkspaces,
   enrichZenState,
   applyZenGroupDiff,
   rollbackZenState,
   installWindowSyncPatch,
   uninstallWindowSyncPatch,
+  closeDuplicateZenTabs,
+  cleanupZenFolders,
 } from '../zen/zenTabManager.mjs';
 
 function makeTab(id, { url = 'https://example.com', label = `Tab ${id}`, workspace = 'ws-1', pinned = false, hidden = false, group = null, attrs = [] } = {}) {
@@ -35,8 +38,29 @@ function createZenWindowMock() {
   const prefs = new Map([['browser.tabs.groups.enabled', false]]);
   let nextGroupSeq = 1;
 
+  const discarded = [];
+  const wsMoves = [];
+  const diskFiles = new Map();
+  const workspaces = [
+    { uuid: 'ws-1', name: 'Personal' },
+    { uuid: 'ws-2', name: 'Work' },
+  ];
+
   const win = {
     closed: false,
+    PathUtils: {
+      profileDir: '/tmp/zen-profile',
+      join: (...parts) => parts.join('/'),
+    },
+    IOUtils: {
+      async readJSON(p) {
+        if (!diskFiles.has(p)) throw new Error('ENOENT');
+        return structuredClone(diskFiles.get(p));
+      },
+      async writeJSON(p, val) {
+        diskFiles.set(p, structuredClone(val));
+      },
+    },
     document: {
       documentElement: { hasAttribute: () => false },
       getElementById: (id) => [...folders, ...plainGroups].find((g) => g.id === id) || null,
@@ -53,6 +77,17 @@ function createZenWindowMock() {
     },
     gZenWorkspaces: {
       activeWorkspace: 'ws-1',
+      getWorkspaces: () => workspaces,
+      moveTabsToWorkspace(tabs, targetWs) {
+        for (const t of tabs) {
+          t.setAttribute?.('zen-workspace-id', targetWs);
+          wsMoves.push({ id: t.id, ws: targetWs });
+        }
+      },
+      moveTabToWorkspace(t, targetWs) {
+        t.setAttribute?.('zen-workspace-id', targetWs);
+        wsMoves.push({ id: t.id, ws: targetWs });
+      },
       activeWorkspaceElement: {
         tabsContainer: ws1TabsContainer,
         pinnedTabsContainer: {
@@ -62,7 +97,13 @@ function createZenWindowMock() {
       workspaceElement: (id) =>
         id === 'ws-1'
           ? win.gZenWorkspaces.activeWorkspaceElement
-          : { tabsContainer: { firstChild: { id: `anchor-${id}` } }, pinnedTabsContainer: { querySelectorAll: () => [] } },
+          : {
+              tabsContainer: { firstChild: { id: `anchor-${id}` } },
+              pinnedTabsContainer: {
+                querySelectorAll: (sel) =>
+                  sel === 'zen-folder' ? folders.filter((f) => f.getAttribute?.('zen-workspace-id') === id) : [],
+              },
+            },
       updateTabsContainersCalls: 0,
       updateTabsContainers() {
         this.updateTabsContainersCalls++;
@@ -70,10 +111,20 @@ function createZenWindowMock() {
     },
     gBrowser: {
       tabs: allTabs,
+      selectedTab: null,
       TabStateFlusher: {
         flush(browser) {
           flushed.push(browser);
         },
+      },
+      discardBrowser(tab) {
+        discarded.push(tab.id);
+        tab.setAttribute?.('pending', 'true');
+      },
+      removeTab(tab) {
+        tab.isConnected = false;
+        const idx = allTabs.indexOf(tab);
+        if (idx !== -1) allTabs.splice(idx, 1);
       },
       pinTab(t) {
         t.pinned = true;
@@ -179,6 +230,9 @@ function createZenWindowMock() {
     _folders: folders,
     _plainGroups: plainGroups,
     _flushed: flushed,
+    _discarded: discarded,
+    _wsMoves: wsMoves,
+    _diskFiles: diskFiles,
   };
   return win;
 }
@@ -335,4 +389,96 @@ test('enrichZenState extracts DOM snippets for loaded tabs and skips pending tab
   assert.equal(touchedPending, false);
   assert.match(state.compressed[0].snippet, /^Tokio is an asynchronous runtime/);
   assert.equal(state.compressed[1].snippet, undefined);
+});
+
+test('collectOtherWorkspaces, cross-workspace move + undo, and undoneGroups feedback metadata', async () => {
+  const win = createZenWindowMock();
+  const t1 = makeTab(1, { url: 'https://jira.company.com/1', label: 'Sprint 4', workspace: 'ws-1' });
+  const t2 = makeTab(2, { url: 'https://github.com/org/api', label: 'API PR', workspace: 'ws-1' });
+  const ws2Tab = makeTab(3, { url: 'https://linear.app/work', label: 'Roadmap', workspace: 'ws-2' });
+  win.gBrowser.tabs.push(t1, t2, ws2Tab);
+
+  const others = collectOtherWorkspaces(win, 'ws-1');
+  assert.equal(others.length, 1);
+  assert.equal(others[0].name, 'Work');
+  assert.match(others[0].sampleTitles[0], /Roadmap/);
+
+  const state = captureZenState(win, { mode: 'folders', includeWorkspaces: true });
+  assert.equal(state.workspaces.length, 1);
+
+  const ids = [...state.tabById.keys()];
+  const res = await applyZenGroupDiff(
+    win,
+    { groups: [{ name: 'Sprint', color: 'blue', workspace: 'Work', tabIds: ids }] },
+    state.tabById,
+    { mode: 'folders', workspaceId: 'ws-1', collapseNew: true, hibernateCollapsed: true }
+  );
+  assert.equal(res.applied.length, 1);
+  assert.equal(res.applied[0].workspaceId, 'ws-2');
+  assert.equal(t1.getAttribute('zen-workspace-id'), 'ws-2');
+  assert.equal(win._discarded.length, 2);
+
+  const undo = await rollbackZenState(win);
+  assert.equal(undo.restored, true);
+  assert.equal(undo.undoneGroups.length, 1);
+  assert.equal(undo.undoneGroups[0].length, 2);
+  assert.equal(t1.getAttribute('zen-workspace-id'), 'ws-1');
+  assert.equal(t2.getAttribute('zen-workspace-id'), 'ws-1');
+  assert.equal(win._folders.length, 0);
+});
+
+test('rollbackZenState falls back to persisted disk snapshot after in-memory ring is cleared', async () => {
+  const win = createZenWindowMock();
+  const t1 = makeTab(1, { url: 'https://news.ycombinator.com', label: 'HN', workspace: 'ws-1' });
+  const t2 = makeTab(2, { url: 'https://lobste.rs', label: 'Lobsters', workspace: 'ws-1' });
+  win.gBrowser.tabs.push(t1, t2);
+  win.gBrowser.selectedTab = t1;
+
+  const state = captureZenState(win, { mode: 'folders' });
+  await applyZenGroupDiff(
+    win,
+    { groups: [{ name: 'News', color: 'orange', tabIds: [...state.tabById.keys()] }] },
+    state.tabById,
+    { mode: 'folders', workspaceId: 'ws-1', collapseNew: true, hibernateCollapsed: true }
+  );
+  // Active tab t1 must not be discarded; background tab t2 is discarded
+  assert.deepEqual(win._discarded, [2]);
+  assert.ok(win._diskFiles.has('/tmp/zen-profile/zen-ai-tabs-snapshots.json'));
+
+  // Wipe in-memory ring to simulate browser restart
+  delete win.__zenAiTabsSnapshots;
+  const diskUndo = await rollbackZenState(win);
+  assert.equal(diskUndo.ok, true);
+  assert.equal(diskUndo.restored, true);
+  assert.equal(diskUndo.fromDisk, true);
+  assert.equal(t1.group, null);
+  assert.equal(t2.group, null);
+  assert.equal(win._folders.length, 0);
+});
+
+test('closeDuplicateZenTabs and cleanupZenFolders clean empty and merge duplicate folders', async () => {
+  const win = createZenWindowMock();
+  const keep = makeTab(1, { url: 'https://a.com', label: 'Keep', workspace: 'ws-1' });
+  const dup = makeTab(2, { url: 'https://a.com?utm_source=x', label: 'Dup', workspace: 'ws-1' });
+  const c1 = makeTab(3, { url: 'https://b.com', label: 'B1', workspace: 'ws-1' });
+  const c2 = makeTab(4, { url: 'https://c.com', label: 'C1', workspace: 'ws-1' });
+  win.gBrowser.tabs.push(keep, dup, c1, c2);
+  win.gBrowser.selectedTab = keep;
+
+  const tabById = new Map([[1, keep], [2, dup]]);
+  // Passing keep (selected) + dup closes only dup
+  assert.equal(closeDuplicateZenTabs(win, tabById, [1, 2]), 1);
+  assert.equal(dup.isConnected, false);
+  assert.equal(keep.isConnected, true);
+
+  // Create one empty folder + two folders both named "Dev"
+  win.gZenFolders.createFolder([], { label: 'Empty', workspaceId: 'ws-1' });
+  win.gZenFolders.createFolder([c1], { label: 'Dev', workspaceId: 'ws-1' });
+  win.gZenFolders.createFolder([c2], { label: 'dev', workspaceId: 'ws-1' });
+
+  const cleaned = await cleanupZenFolders(win, { workspaceId: 'ws-1', mode: 'folders', mergeDuplicates: true });
+  assert.deepEqual(cleaned, { removedEmpty: 1, merged: 1 });
+  assert.equal(win._folders.length, 1);
+  assert.equal(win._folders[0].label, 'Dev');
+  assert.ok(win._folders[0].tabs.includes(c1) && win._folders[0].tabs.includes(c2));
 });

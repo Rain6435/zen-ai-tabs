@@ -22,9 +22,68 @@
   },
   {
     "type": "checkbox",
+    "label": "Preview & rename groups before applying",
+    "property": "extensions.zen-ai-tabs.preview-before-apply",
+    "defaultValue": false
+  },
+  {
+    "type": "checkbox",
     "label": "Collapse newly created folders or groups",
     "property": "extensions.zen-ai-tabs.collapse-new",
     "defaultValue": false
+  },
+  {
+    "type": "checkbox",
+    "label": "Hibernate (unload) background tabs inside collapsed folders/groups",
+    "property": "extensions.zen-ai-tabs.hibernate-collapsed",
+    "defaultValue": false
+  },
+  {
+    "type": "checkbox",
+    "label": "Route matching groups across existing Zen Workspaces",
+    "property": "extensions.zen-ai-tabs.route-workspaces",
+    "defaultValue": false
+  },
+  {
+    "type": "separator",
+    "label": "Automation & Rules"
+  },
+  {
+    "type": "string",
+    "label": "Domain/title rules (e.g. github.com, *.jira.net -> 💻 Work; title:invoice -> Finance)",
+    "property": "extensions.zen-ai-tabs.rules",
+    "defaultValue": "",
+    "placeholder": "domain.com, title:keyword -> Group Name"
+  },
+  {
+    "type": "dropdown",
+    "label": "Auto-tidy workspace when ungrouped tabs reach",
+    "property": "extensions.zen-ai-tabs.auto-tidy-threshold",
+    "defaultValue": "0",
+    "placeholder": false,
+    "options": [
+      { "label": "Off (manual only)", "value": "0" },
+      { "label": "10 ungrouped tabs", "value": "10" },
+      { "label": "15 ungrouped tabs", "value": "15" },
+      { "label": "20 ungrouped tabs", "value": "20" },
+      { "label": "30 ungrouped tabs", "value": "30" }
+    ]
+  },
+  {
+    "type": "checkbox",
+    "label": "Auto-sort newly opened tabs into matching existing folders/groups",
+    "property": "extensions.zen-ai-tabs.auto-sort-new",
+    "defaultValue": false
+  },
+  {
+    "type": "checkbox",
+    "label": "Learn from Undo and manual tab moves (improves Local ML)",
+    "property": "extensions.zen-ai-tabs.learn-feedback",
+    "defaultValue": true
+  },
+  {
+    "type": "separator",
+    "label": "Local AI"
   },
   {
     "type": "dropdown",
@@ -67,8 +126,15 @@
       { "label": "Google Gemini", "value": "gemini" },
       { "label": "Anthropic Claude", "value": "claude" },
       { "label": "OpenAI", "value": "openai" },
+      { "label": "Custom / Ollama (OpenAI-compatible)", "value": "custom" },
       { "label": "Local On-Device (Firefox ML)", "value": "local" }
     ]
+  },
+  {
+    "type": "checkbox",
+    "label": "Fall back to Local On-Device ML when no cloud API key is saved",
+    "property": "extensions.zen-ai-tabs.fallback-local",
+    "defaultValue": true
   },
   {
     "type": "string",
@@ -76,6 +142,20 @@
     "property": "extensions.zen-ai-tabs.model",
     "defaultValue": "",
     "placeholder": "Provider default"
+  },
+  {
+    "type": "string",
+    "label": "Custom OpenAI-compatible endpoint URL (Ollama / LM Studio / OpenRouter)",
+    "property": "extensions.zen-ai-tabs.custom-endpoint",
+    "defaultValue": "http://localhost:11434/v1/chat/completions",
+    "placeholder": "http://localhost:11434/v1/chat/completions"
+  },
+  {
+    "type": "string",
+    "label": "Custom AI prompt instructions (optional, for cloud/custom providers)",
+    "property": "extensions.zen-ai-tabs.custom-prompt",
+    "defaultValue": "",
+    "placeholder": "e.g. Prefix names with an emoji, group by project"
   },
   {
     "type": "checkbox",
@@ -103,5 +183,12 @@
     "property": "extensions.zen-ai-tabs.key.openai",
     "defaultValue": "",
     "placeholder": "sk-..."
+  },
+  {
+    "type": "string",
+    "label": "Custom endpoint API key (optional for Ollama/local servers)",
+    "property": "extensions.zen-ai-tabs.key.custom",
+    "defaultValue": "",
+    "placeholder": "Optional bearer token"
   }
 ]

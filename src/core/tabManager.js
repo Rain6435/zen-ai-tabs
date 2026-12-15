@@ -46,6 +46,7 @@ export async function captureSanitizedState(windowId) {
   const groups = filterManageableGroups(rawGroups, tabs);
   return {
     windowId,
+    activeId: tabs.find((t) => t.active)?.id ?? null,
     tabs: eligible,
     compressed: compressTabs(eligible),
     existingGroups: groups.map((g) => ({ id: g.id, name: g.title || '', color: g.color })),
@@ -87,11 +88,12 @@ export async function listSnapshots() {
   return (await readRing()).map((s) => ({ ts: s.ts, windowId: s.windowId, tabs: s.tabs.length }));
 }
 
-// Applies { groups: [{name, color, tabIds}] } to the window. Snapshot first; auto-restore on failure.
-export async function applyGroupDiff(diff, windowId) {
+// Applies { groups: [{name, color, tabIds, fromRule}] } to the window. Snapshot first; auto-restore on failure.
+export async function applyGroupDiff(diff, windowId, { collapseNew = false, hibernateCollapsed = false } = {}) {
   ensureTabGroupsApi();
   const liveTabsList = await browser.tabs.query({ windowId });
   const liveTabs = new Map(liveTabsList.map((t) => [t.id, t]));
+  const activeId = liveTabsList.find((t) => t.active)?.id ?? null;
   const rawGroupsNow = await browser.tabGroups.query({ windowId });
   const groupsNow = filterManageableGroups(rawGroupsNow, liveTabsList);
 
@@ -108,7 +110,7 @@ export async function applyGroupDiff(diff, windowId) {
     });
     const key = String(g.name || '').trim().toLowerCase();
     const isExisting = existingNamesLower.has(key) || plannedNewNames.has(key);
-    const minSize = isExisting ? 1 : 2;
+    const minSize = isExisting || g.fromRule ? 1 : 2;
     if (!key || tabIds.length < minSize) continue;
     for (const id of tabIds) usedTabIds.add(id);
     if (!isExisting) plannedNewNames.add(key);
@@ -121,20 +123,35 @@ export async function applyGroupDiff(diff, windowId) {
 
   const snapshot = await captureSnapshot(windowId);
   const applied = [];
+  let hibernated = 0;
   try {
     for (const g of planned) {
       const existing = groupsNow.find((x) => (x.title || '').toLowerCase() === g.name.toLowerCase());
       if (existing) {
         await browser.tabs.group({ tabIds: g.tabIds, groupId: existing.id });
         applied.push({ groupId: existing.id, count: g.tabIds.length });
+        if (hibernateCollapsed && existing.collapsed && typeof browser.tabs.discard === 'function') {
+          const toDiscard = g.tabIds.filter((id) => id !== activeId);
+          if (toDiscard.length) {
+            await browser.tabs.discard(toDiscard).catch(() => {});
+            hibernated += toDiscard.length;
+          }
+        }
       } else {
         const groupId = await browser.tabs.group({ tabIds: g.tabIds, createProperties: { windowId } });
-        await browser.tabGroups.update(groupId, { title: g.name, color: g.color, collapsed: false });
-        groupsNow.push({ id: groupId, title: g.name, color: g.color });
+        await browser.tabGroups.update(groupId, { title: g.name, color: g.color, collapsed: !!collapseNew });
+        groupsNow.push({ id: groupId, title: g.name, color: g.color, collapsed: !!collapseNew });
         applied.push({ groupId, count: g.tabIds.length });
+        if (collapseNew && hibernateCollapsed && typeof browser.tabs.discard === 'function') {
+          const toDiscard = g.tabIds.filter((id) => id !== activeId);
+          if (toDiscard.length) {
+            await browser.tabs.discard(toDiscard).catch(() => {});
+            hibernated += toDiscard.length;
+          }
+        }
       }
     }
-    return { snapshotTs: snapshot.ts, applied };
+    return { snapshotTs: snapshot.ts, applied, hibernated };
   } catch (err) {
     await restoreSnapshot(snapshot).catch(() => {});
     const ring = await readRing().catch(() => null);
@@ -199,4 +216,11 @@ export async function rollbackLastState() {
   await restoreSnapshot(snap);
   await writeRing(ring.slice(0, -1));
   return { ok: true, restored: true, ts: snap.ts };
+}
+
+export async function closeDuplicateTabs(tabIds = []) {
+  const ids = (tabIds || []).filter((id) => id != null);
+  if (!ids.length) return { closed: 0 };
+  await browser.tabs.remove(ids);
+  return { closed: ids.length };
 }
