@@ -482,3 +482,21 @@ test('closeDuplicateZenTabs and cleanupZenFolders clean empty and merge duplicat
   assert.equal(win._folders[0].label, 'Dev');
   assert.ok(win._folders[0].tabs.includes(c1) && win._folders[0].tabs.includes(c2));
 });
+
+test('undo keeps a never-grouped tab in its original position', async () => {
+  for (const loose of [1, 3, 5]) {
+    const win = createZenWindowMock();
+    const tabs = [1, 2, 3, 4, 5].map((n) => makeTab(n, { url: `https://s${n}.com` }));
+    win.gBrowser.tabs.push(...tabs);
+    const state = captureZenState(win, { mode: 'folders' });
+    const tabIds = [...state.tabById].filter(([, t]) => t.id !== loose).map(([id]) => id);
+    await applyZenGroupDiff(win, { groups: [{ name: 'G', color: 'blue', tabIds }] }, state.tabById, {
+      mode: 'folders',
+      workspaceId: 'ws-1',
+    });
+    // Zen moves foldered tabs into the pinned area, ahead of the loose tab.
+    win.gBrowser.tabs.sort((a, b) => Number(a.id === loose) - Number(b.id === loose));
+    await rollbackZenState(win);
+    assert.deepEqual(win.gBrowser.tabs.map((t) => t.id), [1, 2, 3, 4, 5], `loose tab ${loose}`);
+  }
+});
