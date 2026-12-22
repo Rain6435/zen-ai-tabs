@@ -65,7 +65,7 @@ function getStrPref(name, fallback = '') {
 
 function setStrPref(name, value) {
   try {
-    Services.prefs.setStringPref(`${PREF_PREFIX}${name}`, String(value ?? ''));
+    Services.prefs.setStringPref(`${PREF_PREFIX}${name}`, String(value));
   } catch {
     /* ignore pref errors */
   }
@@ -100,7 +100,7 @@ function saveFeedbackStore(store) {
 }
 
 function parseOauthPaste(text) {
-  const trimmed = String(text || '').trim();
+  const trimmed = text.trim();
   try {
     const parsed = JSON.parse(trimmed);
     const o = parsed?.claudeAiOauth ?? parsed?.oauth;
@@ -122,14 +122,11 @@ function parseOauthPaste(text) {
 function h(tag, attrs = {}, children = []) {
   const node = document.createElementNS(HTML_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (v == null) continue;
     if (k === 'text') node.textContent = String(v);
     else if (k === 'className') node.className = v;
     else node.setAttribute(k, String(v));
   }
-  for (const child of children) {
-    if (child != null) node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-  }
+  for (const child of children) node.appendChild(child);
   return node;
 }
 
@@ -586,11 +583,8 @@ function waitForZenReady(timeoutMs = 15000) {
       const chk = h('input', { type: 'checkbox', checked: 'checked' });
       const nameIn = h('input', { type: 'text', value: g.name });
       const dot = h('span', { className: 'zat-dot' });
-      dot.style.background = DOT_HEX[g.color] || DOT_HEX.blue;
-      const titlesTooltip = g.tabIds
-        .map((id) => byId.get(id)?.title || '')
-        .filter(Boolean)
-        .join('\n');
+      dot.style.background = DOT_HEX[g.color];
+      const titlesTooltip = g.tabIds.map((id) => byId.get(id).title).join('\n');
       const countText = `${g.tabIds.length}${g.workspace ? ` → ${g.workspace}` : ''}`;
       const countEl = h('span', { className: 'zat-count', text: countText, title: titlesTooltip });
       previewBox.appendChild(h('div', { className: 'zat-preview-row', title: titlesTooltip }, [chk, dot, nameIn, countEl]));
@@ -604,7 +598,6 @@ function waitForZenReady(timeoutMs = 15000) {
 
   async function applyPreviewPlan() {
     const p = pendingPreview;
-    if (!p) return;
     setBusy(true);
     setStatus('Applying selected groups…', 'busy');
     try {
@@ -657,6 +650,7 @@ function waitForZenReady(timeoutMs = 15000) {
     clearDuplicateArm();
     setBusy(true);
     setStatus('Grouping tabs…', 'busy');
+    let outcome;
     try {
       const result = await withZenLock(window, async () => {
         const cfg = loadRunConfig();
@@ -741,13 +735,14 @@ function waitForZenReady(timeoutMs = 15000) {
           'ok'
         );
       }
-      return result;
+      outcome = result;
     } catch (e) {
       setStatus(e.message || String(e), 'err');
-      return { ok: false, error: e.message || String(e) };
+      outcome = { ok: false, error: e.message || String(e) };
     } finally {
       setBusy(false);
     }
+    return outcome;
   }
 
   async function runUndo() {
@@ -757,6 +752,7 @@ function waitForZenReady(timeoutMs = 15000) {
       return { ok: true, cancelled: true };
     }
     setBusy(true);
+    let outcome;
     try {
       const r = await withZenLock(window, async () => {
         internalMutation = true;
@@ -766,9 +762,7 @@ function waitForZenReady(timeoutMs = 15000) {
           internalMutation = false;
         }
       });
-      if (!r?.ok) {
-        setStatus(r?.error || 'Undo failed', 'err');
-      } else if (r.restored) {
+      if (r.restored) {
         if (r.undoneGroups?.length && getBoolPref('learn-feedback', true)) {
           const nextFb = recordUndoFeedback(
             getFeedbackStore(),
@@ -778,15 +772,16 @@ function waitForZenReady(timeoutMs = 15000) {
         }
         setStatus(r.fromDisk ? 'Restored layout from previous session' : 'Restored previous layout', 'ok');
       } else {
-        setStatus(r.reason || 'Nothing to undo');
+        setStatus(r.reason);
       }
-      return r;
+      outcome = r;
     } catch (e) {
       setStatus(e.message || String(e), 'err');
-      return { ok: false, error: e.message || String(e) };
+      outcome = { ok: false, error: e.message || String(e) };
     } finally {
       setBusy(false);
     }
+    return outcome;
   }
 
   async function handleDuplicates() {
@@ -931,7 +926,6 @@ function waitForZenReady(timeoutMs = 15000) {
             const foundEntry = [...state.tabById.entries()].find(([, t]) => t === tab);
             if (!foundEntry || !state.existingGroups.length) return;
             const tabItem = state.compressed.find((c) => c.id === foundEntry[0]);
-            if (!tabItem) return;
 
             const { matchedGroups } = applyRules([tabItem], state.existingGroups, getStrPref('rules', ''));
             let targetName = matchedGroups[0]?.name || null;

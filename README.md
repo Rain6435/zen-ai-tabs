@@ -76,6 +76,7 @@ Full policy: [PRIVACY.md](PRIVACY.md).
 
 ```sh
 npm test                                          # node --test tests/*.test.mjs (Node 20+)
+npm run coverage                                  # fails below 100% coverage (Node 22.8+)
 node bench/bench.mjs <gemini|claude|openai> <API_KEY> [model] [runs]
 ```
 
@@ -84,7 +85,7 @@ The benchmark makes real API calls and bills your key. Pass the key as an argume
 ## Layout
 
 ```
-package.json             npm scripts (test, bench, package); no runtime dependencies
+package.json             npm scripts (test, coverage, bench, package); no runtime dependencies
 manifest.json            MV3 WebExtension manifest (Firefox 140+)
 theme.json               Sine mod manifest (Zen Browser)
 preferences.json         Sine mod settings schema (Zen Settings)

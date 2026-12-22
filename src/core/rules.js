@@ -170,7 +170,7 @@ export function normalizeUrlForDedup(rawUrl) {
     }
   }
   u.searchParams.sort();
-  let pathname = u.pathname || '/';
+  let pathname = u.pathname;
   if (pathname.length > 1 && pathname.endsWith('/')) pathname = pathname.slice(0, -1);
   const host = u.hostname.toLowerCase().replace(/^www\./, '');
   const port = u.port ? `:${u.port}` : '';

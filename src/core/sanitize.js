@@ -84,7 +84,7 @@ export function extractUrlHint(url) {
     }
   }
 
-  let path = u.pathname || '/';
+  let path = u.pathname;
   try {
     path = decodeURIComponent(path);
   } catch {

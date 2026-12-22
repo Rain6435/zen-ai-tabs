@@ -27,6 +27,7 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"zen/**\" --test-coverage-include=\"bench/**\" --test-coverage-include=\"*.uc.mjs\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 tests/*.test.mjs",
     "bench": "node bench/bench.mjs",
     "package": "./scripts/package.sh"
   }

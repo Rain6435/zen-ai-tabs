@@ -24,7 +24,7 @@ async function loadSettings() {
   }
   let model = settings.models?.[provider] || DEFAULT_MODELS[provider];
   // Haiku 5.5 rejects Claude OAuth tokens without Claude Code headers; Haiku 4.5 accepts them.
-  if (provider === 'claude' && credential?.type === 'oauth' && !settings.models?.claude) {
+  if (provider === 'claude' && credential.type === 'oauth' && !settings.models?.claude) {
     model = DEFAULT_MODELS.claudeOauth;
   }
   return {
@@ -105,7 +105,7 @@ async function planGroups(windowId) {
     windowId,
     groups,
     dropped,
-    tabs: state.tabs.map((t) => ({ id: t.id, title: t.title || '', url: t.url || '' })),
+    tabs: state.tabs.map((t) => ({ id: t.id, title: t.title || '', url: t.url })),
     promptTokensApprox: Math.ceil(toPromptLines(remaining).length / 4),
     timings: { sanitizeMs: t1 - t0, apiMs: t2 - t1, totalMs: t2 - t0 },
     cfg,
