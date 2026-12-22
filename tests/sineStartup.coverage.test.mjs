@@ -7,8 +7,8 @@ test('startup waits for the UI and replaces a previous instance', async (ctx) =>
   ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const env = setupSine({ prefs: { mode: 'groups' }, ids: ['mainKeyset', 'zen-ai-tabs-button'] });
   window.__zenAiTabsTeardown = () => { throw new Error('stale'); };
-  const booted = env.boot();
-  await settle();
+  // Wait for the import to finish: only then is the startup timer scheduled.
+  await env.boot();
   assert.equal(env.doc.getElementById('nav-bar'), null);
   const bar = env.doc.createElement('toolbar');
   bar.id = 'nav-bar';
@@ -17,7 +17,7 @@ test('startup waits for the UI and replaces a previous instance', async (ctx) =>
   bar.appendChild(createNew);
   env.doc.documentElement.appendChild(bar);
   ctx.mock.timers.tick(100);
-  await booted;
+  await settle();
 
   assert.deepEqual(bar.children.map((c) => c.id), ['zen-ai-tabs-button', 'zen-create-new-button']);
   assert.equal(env.win.gZenWindowSync.__zenAiTabsPatched, true);
