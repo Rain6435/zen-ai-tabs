@@ -627,20 +627,18 @@ async function restoreZenSnapshot(win, snap) {
     }
   }
 
-  // Restore original relative tab order from right to left.
+  // Restore original relative tab order from left to right, so each tab's predecessor is already in place.
   const order = (snap.originalOrder || []).filter((t) => t && t.isConnected !== false && !t.pinned);
-  for (let i = order.length - 1; i >= 0; i--) {
+  for (let i = 0; i < order.length; i++) {
     const tab = order[i];
     if (!movedTabs.has(tab)) continue;
     try {
-      const nextTab = order.slice(i + 1).find((candidate) => candidate !== tab && candidate.isConnected !== false);
-      if (nextTab && typeof win.gBrowser.moveTabBefore === 'function') {
-        win.gBrowser.moveTabBefore(tab, nextTab);
+      if (i > 0) {
+        win.gBrowser.moveTabAfter?.(tab, order[i - 1]);
       } else {
-        const prevTab = [...order.slice(0, i)].reverse().find((candidate) => candidate !== tab && candidate.isConnected !== false);
-        if (prevTab && typeof win.gBrowser.moveTabAfter === 'function') {
-          win.gBrowser.moveTabAfter(tab, prevTab);
-        }
+        // The first tab has no predecessor: anchor it to a tab that never moved.
+        const anchor = order.find((candidate) => !movedTabs.has(candidate));
+        if (anchor) win.gBrowser.moveTabBefore?.(tab, anchor);
       }
     } catch {
       /* best-effort tab reordering */
