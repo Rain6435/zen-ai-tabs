@@ -681,14 +681,14 @@ async function restoreDiskSnapshot(win, diskSnap) {
 
 function collectUndoneGroupMeta(win, snap) {
   const groups = [];
-  for (const grp of snap.createdGroups || []) {
+  for (const grp of snap.createdGroups) {
     const list = [];
     for (const t of Array.from(grp?.tabs || [])) {
       if (!t || t.isConnected === false || t.hasAttribute?.('zen-empty-tab')) continue;
       const url = getTabUrl(win, t);
       const domain = cleanDomain(url);
       const title = cleanTitle(getTabTitle(t), domain);
-      if (title || domain) list.push({ title, domain });
+      list.push({ title, domain });
     }
     if (list.length >= 2) groups.push(list);
   }

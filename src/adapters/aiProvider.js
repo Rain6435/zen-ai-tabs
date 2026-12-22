@@ -103,7 +103,7 @@ function buildUserPrompt(compressed, existingGroups) {
 async function post(url, headers, body, timeoutMs = TIMEOUT_MS) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
+  const request = async () => {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
@@ -117,7 +117,8 @@ async function post(url, headers, body, timeoutMs = TIMEOUT_MS) {
     } catch {
       throw new ProviderError('Provider returned non-JSON body', res.status);
     }
-  } catch (e) {
+  };
+  return request().catch((e) => {
     if (e.name === 'AbortError') throw new ProviderError('Provider timeout');
     if (e instanceof TypeError) {
       throw new ProviderError(
@@ -125,9 +126,7 @@ async function post(url, headers, body, timeoutMs = TIMEOUT_MS) {
       );
     }
     throw e;
-  } finally {
-    clearTimeout(timer);
-  }
+  }).finally(() => clearTimeout(timer));
 }
 
 function parseJsonPayload(s) {

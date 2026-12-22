@@ -112,7 +112,6 @@ function averageVectors(rows) {
     for (let i = 0; i < dim; i++) avg[i] += Number(row[i]) || 0;
     count++;
   }
-  if (!count) return null;
   for (let i = 0; i < dim; i++) avg[i] /= count;
   return avg;
 }
@@ -444,13 +443,15 @@ export function cleanTopicLabel(rawText, fallbackTabs = []) {
   return (lastSpace >= 4 ? cut.slice(0, lastSpace) : cut).trim();
 }
 
-async function createEngineWithHubFallback(win, opts, hubs = ['huggingface', 'mozilla']) {
+const MODEL_HUBS = ['huggingface', 'mozilla'];
+
+async function createEngineWithHubFallback(win, opts) {
   ensureMlEnabledPref(win);
   const { createEngine } = win.ChromeUtils.importESModule(
     'chrome://global/content/ml/EngineProcess.sys.mjs'
   );
   let lastErr = null;
-  for (const modelHub of hubs) {
+  for (const modelHub of MODEL_HUBS) {
     try {
       return await withTimeout(
         createEngine({ ...opts, modelHub }),
@@ -461,7 +462,7 @@ async function createEngineWithHubFallback(win, opts, hubs = ['huggingface', 'mo
       lastErr = e;
     }
   }
-  throw lastErr || new ProviderError(`Failed to initialize ML engine ${opts.modelId}`);
+  throw lastErr;
 }
 
 function getEmbeddingEngine(win, model) {

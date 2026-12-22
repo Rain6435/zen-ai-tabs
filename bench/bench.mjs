@@ -36,4 +36,4 @@ for (let r = 0; r < Number(runs); r++) {
   const validateMs = performance.now() - v0;
   samples.push({ run: r + 1, sanitizeMs, apiMs, validateMs, totalMs: performance.now() - t0, groups: groups.length, dropped });
 }
-console.table(samples.map((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(2) : v]))));
+console.table(samples.map((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, +v.toFixed(2)]))));

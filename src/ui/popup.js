@@ -19,10 +19,10 @@ const COLOR_HEX = {
   orange: '#f97316',
 };
 
-// state: '' | 'ok' | 'err' | 'busy' (true is accepted as 'err')
+// state: '' | 'ok' | 'err' | 'busy'
 function setStatus(text, state = '') {
   statusEl.textContent = text;
-  statusEl.dataset.state = state === true ? 'err' : state;
+  statusEl.dataset.state = state;
 }
 
 async function loadSettings() {
@@ -101,7 +101,7 @@ async function refreshFields() {
 
 // Accepts either raw sk-ant-oat01-* accessToken or full ~/.claude/.credentials.json.
 function parseOauthPaste(text) {
-  const trimmed = String(text || '').trim();
+  const trimmed = text.trim();
   try {
     const parsed = JSON.parse(trimmed);
     const o = parsed?.claudeAiOauth ?? parsed?.oauth;

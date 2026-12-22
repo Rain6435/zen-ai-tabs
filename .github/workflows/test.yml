@@ -24,6 +24,10 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Coverage (100% lines, branches, functions)
+        if: matrix.node-version == 22
+        run: npm run coverage
+
       - name: Validate JSON and build XPI
         if: matrix.node-version == 22
         run: |
